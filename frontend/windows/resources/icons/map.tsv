@@ -1,0 +1,73 @@
+semantic_id_or_context	linux_name	evidence	win_8a19850_glyph	asset	origin	sha256	vector_8a19850
+object.catalog	drive-harddisk-symbolic	icons.toml + backend/metadata.rs#L69-L81	HardDrive	adwaita/drive-harddisk-symbolic.svg	Adwaita/symbolic/devices/drive-harddisk-symbolic.svg	4901616f75ba2773b3cfcc738a22a153d71cc99ae2f83d0a2fe240338869ea54	ok
+object.schema	folder-symbolic	icons.toml + backend/metadata.rs#L69-L81	Folder	adwaita/folder-symbolic.svg	Adwaita/symbolic/places/folder-symbolic.svg	d5fbf420bca60ec27f41296e00d517cd66bbbeb3622a89643c70808dfa204c6f	plain-g
+object.table	view-grid-symbolic	icons.toml + backend/metadata.rs#L69-L81	GridView	adwaita/view-grid-symbolic.svg	Adwaita/symbolic/actions/view-grid-symbolic.svg	a2995ba7ecafd0a11d654fae79409a158f0132abfe6bdf67edc84892ca7f78a8	ok
+object.view	view-reveal-symbolic	icons.toml + backend/metadata.rs#L69-L81	View	adwaita/view-reveal-symbolic.svg	Adwaita/symbolic/actions/view-reveal-symbolic.svg	a5864e035c230d35ecdfb5ea7ecf48361d883d71fff41e49c989b9c0882405db	ok
+object.column	insert-text-symbolic	icons.toml + backend/metadata.rs#L69-L81	Characters	adwaita/insert-text-symbolic.svg	Adwaita/symbolic/actions/insert-text-symbolic.svg	22bea828b58a1a81293d0f37da346e5fb0d2f31f4e0c119ee194f7da81da0bfd	plain-g
+object.index	view-sort-descending-symbolic	icons.toml + backend/metadata.rs#L69-L81	Sort	adwaita/view-sort-descending-symbolic.svg	Adwaita/symbolic/actions/view-sort-descending-symbolic.svg	a893730a83b825622496cd989b2b411fa6cefb0798e04b9767399211110cbffb	plain-g
+object.sequence	view-list-symbolic	icons.toml + backend/metadata.rs#L69-L81	List	adwaita/view-list-symbolic.svg	Adwaita/symbolic/actions/view-list-symbolic.svg	e736c7be180b6aabb34b42cfef6f2ebbe92548a51a0e75a16349a67760c1db40	ok
+object.function	application-x-executable-symbolic	icons.toml + backend/metadata.rs#L69-L81	Code	adwaita/application-x-executable-symbolic.svg	Adwaita/symbolic/mimetypes/application-x-executable-symbolic.svg	b0a4954339d5edcc102057a454d4606872ea8059ec35bdc425e421faf39b6d0b	ok
+object.trigger	system-run-symbolic	icons.toml + backend/metadata.rs#L69-L81	LightningBolt	adwaita/system-run-symbolic.svg	Adwaita/symbolic/actions/system-run-symbolic.svg	183e0581d915797469c04e03a832fac6d05d69d718ed9167edd047cab6349d99	ok
+object.type	text-x-generic-symbolic	icons.toml + backend/metadata.rs#L69-L81	Document	adwaita/text-x-generic-symbolic.svg	Adwaita/symbolic/mimetypes/text-x-generic-symbolic.svg	5f1399508d2ade833996642a95799f95b9e732e02158b1a02d10b4459a4ebb39	ok
+tree.connection	network-server-symbolic	icons.toml + tree.rs#L5931-L5936	Remote	adwaita/network-server-symbolic.svg	Adwaita/symbolic/places/network-server-symbolic.svg	b1c7dd652faea421578a8b64338e58160522c3d8a19d918b25cb233e0fdf9cc1	plain-g
+tree.connection.local	drive-harddisk-symbolic	icons.toml + tree.rs#L5931-L5936	HardDrive	adwaita/drive-harddisk-symbolic.svg	Adwaita/symbolic/devices/drive-harddisk-symbolic.svg	4901616f75ba2773b3cfcc738a22a153d71cc99ae2f83d0a2fe240338869ea54	ok
+tree.connection.generic	folder-remote-symbolic	icons.toml + tree.rs#L5931-L5936	Globe	adwaita/folder-remote-symbolic.svg	Adwaita/symbolic/places/folder-remote-symbolic.svg	06e564bce2348a44f6799f3e2787fe4788e8606c41ab4d418b34ddcd6543287c	plain-g
+tree.collapse_all	pan-up-symbolic	icons.toml	ChevronUp	adwaita/pan-up-symbolic.svg	Adwaita/symbolic/ui/pan-up-symbolic.svg	b6ce979879a2f0b62e37496587ecccddce190ad6eab2e30286ca76f6df780a78	ok
+tree.more	view-more-symbolic	icons.toml	More	adwaita/view-more-symbolic.svg	Adwaita/symbolic/actions/view-more-symbolic.svg	893d9632d431965c9c3a8e495dba47a0be62bc374f3ec8e11875016b14420be1	ok
+tree.group.tables	view-grid-symbolic	icons.toml	GridView	adwaita/view-grid-symbolic.svg	Adwaita/symbolic/actions/view-grid-symbolic.svg	a2995ba7ecafd0a11d654fae79409a158f0132abfe6bdf67edc84892ca7f78a8	ok
+tree.group.views	view-reveal-symbolic	icons.toml	View	adwaita/view-reveal-symbolic.svg	Adwaita/symbolic/actions/view-reveal-symbolic.svg	a5864e035c230d35ecdfb5ea7ecf48361d883d71fff41e49c989b9c0882405db	ok
+tree.group.functions	application-x-executable-symbolic	tree.rs#L370 + backend/metadata.rs#L78 • icons.toml differs (system-run-symbolic)	Code	adwaita/application-x-executable-symbolic.svg	Adwaita/symbolic/mimetypes/application-x-executable-symbolic.svg	b0a4954339d5edcc102057a454d4606872ea8059ec35bdc425e421faf39b6d0b	ok
+tree.group.queries	text-x-generic-symbolic	icons.toml	Document	adwaita/text-x-generic-symbolic.svg	Adwaita/symbolic/mimetypes/text-x-generic-symbolic.svg	5f1399508d2ade833996642a95799f95b9e732e02158b1a02d10b4459a4ebb39	ok
+tree.note.loading	content-loading-symbolic	icons.toml	Sync	adwaita/content-loading-symbolic.svg	Adwaita/symbolic/status/content-loading-symbolic.svg	4d3d37f5657baf54f1c1adba268232fc0b2ad704fe3a72aaeb4073b87714d427	ok
+tree.note.warning	dialog-warning-symbolic	icons.toml	Warning	adwaita/dialog-warning-symbolic.svg	Adwaita/symbolic/status/dialog-warning-symbolic.svg	27a4f24f6b33ac7ed87f382ff9c7bcc69bc2a77984511fcfe4633fad9750bb0f	ok
+tree.note.info	dialog-information-symbolic	icons.toml	Info	adwaita/dialog-information-symbolic.svg	Adwaita/symbolic/status/dialog-information-symbolic.svg	56894455b54804e2635b18525b4be87073544dfa9832aceb1b8cb11edf0454ad	plain-g + fill-opacity
+action.add	sqarvo-data-add-row-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-add-row-symbolic.svg			use-repository
+action.delete	sqarvo-data-delete-rows-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-delete-rows-symbolic.svg			use-repository
+action.apply	sqarvo-data-apply-changes-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-apply-changes-symbolic.svg			use-repository
+action.undo	sqarvo-data-undo-change-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-undo-change-symbolic.svg			use-repository
+action.discard	sqarvo-data-discard-all-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-discard-all-symbolic.svg			use-repository
+action.refresh	sqarvo-data-refresh-page-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-refresh-page-symbolic.svg			use-repository
+action.cancel	sqarvo-data-stop-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-stop-symbolic.svg			use-repository
+action.filter	sqarvo-data-filter-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-filter-symbolic.svg			use-repository
+action.columns	sqarvo-data-columns-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-columns-symbolic.svg			use-repository
+action.export	sqarvo-data-export-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-export-symbolic.svg			use-repository
+action.new_query	tab-new-symbolic	icons.toml	PageAdd	adwaita/tab-new-symbolic.svg	Adwaita/symbolic/actions/tab-new-symbolic.svg	85fc8c41e54d700c15ea5a54eadf31fa83813eacf6da02dac3455bd54703fd4f	plain-g
+action.close_tab	window-close-symbolic	icons.toml	ChromeClose	adwaita/window-close-symbolic.svg	Adwaita/symbolic/ui/window-close-symbolic.svg	75668d97d7466b1fafea21767c5de1ba31efd48fb319f43a6e16ddbf455d6465	ok
+menu.open	open-menu-symbolic	icons.toml	GlobalNavButton	adwaita/open-menu-symbolic.svg	Adwaita/symbolic/actions/open-menu-symbolic.svg	dd3f1c117437a6f5124905de7212a1a320e76f9b33d8411bf70dbdbefa8e9bad	plain-g
+view.detail_toggle	sqarvo-row-detail-detail-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-row-detail-detail-16-symbolic.svg			use-repository
+pager.first	sqarvo-first-page-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-first-page-symbolic.svg			use-repository
+pager.previous	sqarvo-page-prev-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-page-prev-symbolic.svg			use-repository
+pager.next	sqarvo-page-next-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-page-next-symbolic.svg			use-repository
+pager.last	sqarvo-last-page-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-last-page-symbolic.svg			use-repository
+sort.descending	view-sort-descending-symbolic	icons.toml	ChevronDown	adwaita/view-sort-descending-symbolic.svg	Adwaita/symbolic/actions/view-sort-descending-symbolic.svg	a893730a83b825622496cd989b2b411fa6cefb0798e04b9767399211110cbffb	plain-g
+tab.query	text-x-generic-symbolic	icons.toml	Document	adwaita/text-x-generic-symbolic.svg	Adwaita/symbolic/mimetypes/text-x-generic-symbolic.svg	5f1399508d2ade833996642a95799f95b9e732e02158b1a02d10b4459a4ebb39	ok
+tab.data	x-office-spreadsheet-symbolic	icons.toml	GridView	adwaita/x-office-spreadsheet-symbolic.svg	Adwaita/symbolic/mimetypes/x-office-spreadsheet-symbolic.svg	ab26c7a735bf7d8ecd37336cc3b91f15d6e3579a88591b3e1bb3b7ac3a9fc471	ok
+tab.unsaved	media-record-symbolic	icons.toml	CircleFill	adwaita/media-record-symbolic.svg	Adwaita/symbolic/actions/media-record-symbolic.svg	2b1acf578f46fed0c7ba3d832bbd89d5a32c19dc80f030e2454cae10607256f8	ok
+tab.list	view-list-symbolic	icons.toml	List	adwaita/view-list-symbolic.svg	Adwaita/symbolic/actions/view-list-symbolic.svg	e736c7be180b6aabb34b42cfef6f2ebbe92548a51a0e75a16349a67760c1db40	ok
+tab.objects	view-grid-symbolic	icons.toml	GridView	adwaita/view-grid-symbolic.svg	Adwaita/symbolic/actions/view-grid-symbolic.svg	a2995ba7ecafd0a11d654fae79409a158f0132abfe6bdf67edc84892ca7f78a8	ok
+layout.navigation	sidebar-show-symbolic	icons.toml	DockLeft	adwaita/sidebar-show-symbolic.svg	Adwaita/symbolic/actions/sidebar-show-symbolic.svg	92bf2dbe5b3fcb05ba3c6c8f2d4aa60270a89391226c7b8a645411535cd7df68	plain-g + fill-opacity
+layout.focus	view-fullscreen-symbolic	icons.toml	FullScreen	adwaita/view-fullscreen-symbolic.svg	Adwaita/symbolic/actions/view-fullscreen-symbolic.svg	4c62bf4bea9990e5c67fca9513e619576d23e2aa6addf9e5d31c330a5195c103	plain-g
+layout.inspector	sidebar-show-right-symbolic	icons.toml	DockRight	adwaita/sidebar-show-right-symbolic.svg	Adwaita/symbolic/actions/sidebar-show-right-symbolic.svg	a56d857f9d26699d62b29f6c16ad8f79f0e3795fe3bbbc0b3cebc569e9103493	plain-g + fill-opacity
+query.layout.split	sqarvo-phase3-layout-split-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-layout-split-16-symbolic.svg			use-repository
+query.layout.editor	sqarvo-phase3-focus-editor-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-focus-editor-16-symbolic.svg			use-repository
+query.layout.results	sqarvo-phase3-focus-results-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-focus-results-16-symbolic.svg			use-repository
+query.execute	sqarvo-phase3-execute-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-execute-16-symbolic.svg			use-repository
+query.format	sqarvo-phase3-format-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-format-16-symbolic.svg			use-repository
+schema.preview.find	sqarvo-phase3-find-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-find-16-symbolic.svg			use-repository
+workspace.more	sqarvo-phase3-more-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-more-16-symbolic.svg			use-repository
+action.sort	sqarvo-data-sort-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-data-sort-symbolic.svg			use-repository
+transaction.begin	sqarvo-tx-begin-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-tx-begin-symbolic.svg			use-repository
+transaction.commit	sqarvo-txn-commit-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-txn-commit-symbolic.svg			use-repository
+transaction.rollback	sqarvo-txn-rollback-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-txn-rollback-symbolic.svg			use-repository
+objects.create	sqarvo-phase3-object-create-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-object-create-16-symbolic.svg			use-repository
+objects.design	sqarvo-phase3-object-design-16-symbolic	icons.toml		frontend/linux/resources/icons/sqarvo-phase3-object-design-16-symbolic.svg			use-repository
+tree.collapsed	pan-end-symbolic	tree.rs#L34	ChevronRight	adwaita/pan-end-symbolic.svg	Adwaita/symbolic/ui/pan-end-symbolic.svg	c95ab97a12ad792ff1dd5884c7cf491f4da19e2a40142f2346bd2a7bb5f69fcf	ok
+tree.expanded	pan-down-symbolic	tree.rs#L36	ChevronDown	adwaita/pan-down-symbolic.svg	Adwaita/symbolic/ui/pan-down-symbolic.svg	dcf100785498b470013ec4201e5a5b3ed75fce48d38fbe0cb398d01d4699ae12	ok
+action.back	go-previous-symbolic	inspector.rs#L637,L751 • Inspector	ChevronLeft	adwaita/go-previous-symbolic.svg	Adwaita/symbolic/actions/go-previous-symbolic.svg	989eaa987a8c96a0bcd4265839274e97f27e8761cc1ae9d2e41df37ea5840118	ok
+action.copy	edit-copy-symbolic	ddl.rs#L286 • DDL	Copy	adwaita/edit-copy-symbolic.svg	Adwaita/symbolic/actions/edit-copy-symbolic.svg	7aa32044a367ce62d42332ac5b3b2517ddc87fbe9798a091f191df6c86481579	ok
+action.open_window	view-fullscreen-symbolic	ddl.rs#L287 • DDL	OpenInNewWindow	adwaita/view-fullscreen-symbolic.svg	Adwaita/symbolic/actions/view-fullscreen-symbolic.svg	4c62bf4bea9990e5c67fca9513e619576d23e2aa6addf9e5d31c330a5195c103	plain-g
+layout.exit_focus	view-fullscreen-symbolic	shell.rs#L258-L295,L632 • layout.focus	BackToWindow	adwaita/view-fullscreen-symbolic.svg	Adwaita/symbolic/actions/view-fullscreen-symbolic.svg	4c62bf4bea9990e5c67fca9513e619576d23e2aa6addf9e5d31c330a5195c103	plain-g
+Inspector primary key	dialog-password-symbolic	inspector.rs#L2572 • context only		adwaita/dialog-password-symbolic.svg	Adwaita/symbolic/status/dialog-password-symbolic.svg	7405ec678d02f3acee30ef1e9a0298cda55f23c6c0d747506852dd2d0dce7f22	ok
+Triggers group	system-run-symbolic	tree.rs#L372 + backend/metadata.rs#L79 • context only		adwaita/system-run-symbolic.svg	Adwaita/symbolic/actions/system-run-symbolic.svg	183e0581d915797469c04e03a832fac6d05d69d718ed9167edd047cab6349d99	ok
+Procedures group	application-x-executable-symbolic	tree.rs#L371 + backend/metadata.rs#L78 • context only		adwaita/application-x-executable-symbolic.svg	Adwaita/symbolic/mimetypes/application-x-executable-symbolic.svg	b0a4954339d5edcc102057a454d4606872ea8059ec35bdc425e421faf39b6d0b	ok
+shell.toolbar_connect	network-server-symbolic	shell.rs#L553 • context only		adwaita/network-server-symbolic.svg	Adwaita/symbolic/places/network-server-symbolic.svg	b1c7dd652faea421578a8b64338e58160522c3d8a19d918b25cb233e0fdf9cc1	plain-g

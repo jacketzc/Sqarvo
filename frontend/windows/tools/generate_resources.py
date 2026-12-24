@@ -17,6 +17,8 @@ import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 
+# Embedded Python can omit the script directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from svg_to_wpf import vector
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -27,8 +29,8 @@ DENSITIES = ("compact", "comfortable", "large")
 WINDOWS = Path(__file__).with_name("icons.windows.toml")
 REQUIRED_ART = {"designer.delete", "designer.ddl_preview", "designer.save",
                 "inspector.collapsed", "inspector.expanded"}
-EXTRA_GLYPHS = {"layout.exit_focus", "tree.collapsed", "tree.expanded", "sort.ascending",
-                "action.copy", "action.open_window", "action.back", "action.save", "mcp.protection"}
+EXTRA_ADWAITA = {"layout.exit_focus", "tree.collapsed", "tree.expanded", "inspector.fullscreen",
+                 "action.copy", "action.open_window", "action.back"}
 
 
 def read(path):
@@ -70,32 +72,29 @@ def strings(entries, language):
 
 def icons(registry, windows):
     art = dict(windows["extra_svg"])
-    glyphs = windows["glyph"]
+    theme = dict(windows["extra_adwaita"])
     sizes = windows["size_key"]
-    invalid = (art.keys() ^ REQUIRED_ART) | (EXTRA_GLYPHS - glyphs.keys())
+    invalid = (art.keys() ^ REQUIRED_ART) | (theme.keys() ^ EXTRA_ADWAITA)
     if invalid:
-        raise ValueError(f"missing or unexpected DESIGN §3 icon: {sorted(invalid)}")
-    seen = set()
+        raise ValueError(f"missing or unexpected Windows icon: {sorted(invalid)}")
     for entry in registry["icon"]:
         key, source = entry["id"], entry["linux"]
-        if key in seen or key in art:
+        if key in art or key in theme:
             raise ValueError(f"duplicate icon: {key}")
-        seen.add(key)
         if source.startswith("sqarvo-"):
             art[key] = re.sub(r"-16(?=-symbolic$)", "-{size}", source)
-        elif key not in glyphs:
-            raise ValueError(f"{key}: no approved Windows glyph")
-    invalid = (glyphs.keys() & art.keys()) | (glyphs.keys() - seen - EXTRA_GLYPHS)
-    if invalid:
-        raise ValueError(f"conflicting or unregistered Windows glyph: {sorted(invalid)}")
-    if sizes.keys() - (art.keys() | glyphs.keys()):
+        else:
+            theme[key] = source
+    for key, name in theme.items():
+        if not re.fullmatch(r"[a-z0-9-]+-symbolic", name):
+            raise ValueError(f"{key}: invalid Adwaita basename {name}")
+    # tree.rs KindGroup::icon delegates to kind_icon(Function). The shared
+    # registry still names the trigger icon for this group.
+    if theme.get("tree.group.functions") == "system-run-symbolic":
+        theme["tree.group.functions"] = theme["object.function"]
+    if sizes.keys() - (art.keys() | theme.keys()):
         raise ValueError("size mapping for unknown icon")
-    for key, (name, code) in glyphs.items():
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) or not (
-            type(code) is int and 0xE000 <= code <= 0xF8FF
-        ):
-            raise ValueError(f"{key}: invalid Segoe Fluent Icons mapping")
-    return art, glyphs, sizes
+    return art, theme, sizes
 
 
 def numeric(value):
@@ -140,9 +139,10 @@ def metrics(document, density):
 
 
 def add_icons(resources, root, values, catalog):
-    art, glyphs, sizes = catalog
+    art, theme, sizes = catalog
     folder = root / "frontend/linux/resources/icons"
-    for key in sorted(art.keys() | glyphs.keys()):
+    adwaita = root / "frontend/windows/resources/icons/adwaita"
+    for key in sorted(art.keys() | theme.keys()):
         size_key = sizes.get(key, "icon_box")
         size = values[size_key]
         if type(size) is not int or size <= 0:
@@ -154,10 +154,7 @@ def add_icons(resources, root, values, catalog):
                 raise ValueError(f"{key}: invalid SVG basename {name}")
             element = vector(folder / name)
         else:
-            _, code = glyphs[key]
-            # TextBlock inherits the host's TextElement.Foreground.
-            element = ET.Element("TextBlock", FontFamily="Segoe Fluent Icons",
-                                 FontSize=str(size), Text=chr(code), TextAlignment="Center")
+            element = vector(adwaita / (theme[key] + ".svg"))
         # A UIElement can have only one parent. Each lookup needs its own instance.
         element.attrib.update({"x:Key": key, "x:Shared": "False",
                                "Width": str(size), "Height": str(size)})

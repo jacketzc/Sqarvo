@@ -12,6 +12,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/Sqarvo.ico" />
+    <Content Include="../../resources/icons/COPYRIGHT" Link="Adwaita/COPYRIGHT"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../resources/icons/NOTICE.md" Link="Adwaita/NOTICE.md"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Sqarvo.Core/Sqarvo.Core.csproj" />

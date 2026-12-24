@@ -1,5 +1,7 @@
 """Resource structure and build integrity only. No window, screenshot or style tests."""
 
+import csv
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +17,7 @@ W = "{http://schemas.microsoft.com/winfx/2006/xaml/presentation}"
 X = "{http://schemas.microsoft.com/winfx/2006/xaml}"
 SPEC = gen.ROOT / "docs/ui-specification"
 ART = gen.ROOT / "frontend/linux/resources/icons"
+THEME = gen.ROOT / "frontend/windows/resources/icons"
 
 
 def resources(data):
@@ -72,11 +75,7 @@ class CatalogTests(unittest.TestCase):
         variants = {e["id"]: e["linux"].replace("-16-symbolic", "-{size}-symbolic")
                     for e in self.registry["icon"] if e["linux"].startswith("sqarvo-")}
         variants.update(self.windows["extra_svg"])
-        glyphs = self.windows["glyph"]
-        self.assertEqual((len(variants), len(glyphs)), (33, 43))
-        required = {entry["id"] for entry in self.registry["icon"]}
-        self.assertEqual(variants.keys() | glyphs.keys(),
-                         required | gen.REQUIRED_ART | gen.EXTRA_GLYPHS)
+        self.assertEqual(len(variants), 33)
         assets = set()
         for tier, values in self.metrics["tier"].items():
             items = resources(self.outputs[f"Resources.{tier}.xaml"])
@@ -93,13 +92,57 @@ class CatalogTests(unittest.TestCase):
                 expected = [e.attrib["d"] for e in original.iter(SVG + "path")]
                 self.assertEqual([p.attrib["Data"].split(" ", 1)[1]
                                   for p in shapes if "Data" in p.attrib], expected, key)
-            for key, (_, codepoint) in glyphs.items():
-                self.assertEqual(items[key].tag, W + "TextBlock")
-                self.assertEqual(items[key].attrib["Text"], chr(codepoint), key)
-                self.assertEqual(items[key].attrib[X + "Shared"], "False")
+            self.assertFalse(any(item.tag == W + "TextBlock" for item in items.values()))
         manifest = ET.parse(ART.parent / "icons.gresource.xml")
         self.assertEqual(assets, {Path(f.text).name for f in manifest.iter("file")})
         self.assertEqual(assets, {p.name for p in ART.glob("*.svg")})
+
+    def test_adwaita_sources_and_contexts(self):
+        with (THEME / "map.tsv").open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream, delimiter="\t"))
+        registry = {e["id"]: e["linux"] for e in self.registry["icon"]}
+        self.assertEqual(len(rows), 72)
+        self.assertEqual(len(registry), 62)
+        self.assertTrue(registry.keys() <= {row["semantic_id_or_context"] for row in rows})
+        registry["tree.group.functions"] = registry["object.function"]  # KindGroup::icon
+        sources = {}
+        originals = {}
+        for row in rows:
+            key, name = row["semantic_id_or_context"], row["linux_name"]
+            if key in registry:
+                self.assertEqual(name, registry[key], key)
+            if not row["asset"].startswith("adwaita/"):
+                self.assertEqual(row["asset"], f"frontend/linux/resources/icons/{name}.svg")
+                continue
+            self.assertEqual(row["asset"], f"adwaita/{name}.svg")
+            path = THEME / row["asset"]
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), row["sha256"], name)
+            originals[path] = ET.parse(path)
+            if "context only" not in row["evidence"]:
+                sources[key] = path
+        self.assertEqual(len(originals), 30)
+        self.assertEqual(set(originals), set((THEME / "adwaita").glob("*.svg")))
+        self.assertEqual(len(sources), 40)
+        sources["inspector.fullscreen"] = sources["action.open_window"]
+        for path, original in originals.items():
+            # Including context-only assets, which do not introduce resource keys.
+            paths = vector(path).findall(".//Path")
+            self.assertEqual(len(paths), len(list(original.iter(SVG + "path"))))
+        for tier in gen.DENSITIES:
+            items = resources(self.outputs[f"Resources.{tier}.xaml"])
+            vectors = {key for key, item in items.items() if item.tag == W + "Viewbox"}
+            self.assertEqual(vectors, registry.keys() | gen.REQUIRED_ART | gen.EXTRA_ADWAITA | {"brand.logo"})
+            for key, path in sources.items():
+                icon = items[key]
+                self.assertEqual(icon.tag, W + "Viewbox", key)
+                self.assertEqual(icon.attrib[X + "Shared"], "False", key)
+                paths = icon.iter(W + "Path")
+                expected = originals[path].iter(SVG + "path")
+                for shape, source in zip(paths, expected, strict=True):
+                    rule = "F0" if source.get("fill-rule") == "evenodd" else "F1"
+                    self.assertEqual(shape.attrib["Data"], f"{rule} {source.attrib['d']}", key)
+                    self.assertEqual(shape.get("Opacity"), source.get("fill-opacity"), key)
+                    self.assertEqual(shape.get("Fill"), FOREGROUND, key)
 
     def test_language_fallback_and_xml_roundtrip(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -111,27 +154,28 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(resources(data)["shell.example"].text, " {n}  <&>\n\r ")
 
     def test_missing_variant_does_not_fall_back(self):
-        missing = "sqarvo-phase3-object-create-20-symbolic.svg"
-
         def read_vector(path, **kwargs):
             if path.name == missing:
                 raise FileNotFoundError(missing)
             return vector(path, **kwargs)
 
-        with patch.object(gen, "vector", read_vector), self.assertRaisesRegex(FileNotFoundError, missing):
-            gen.generate()
+        for missing in ("sqarvo-phase3-object-create-20-symbolic.svg", "pan-down-symbolic.svg"):
+            with patch.object(gen, "vector", read_vector), self.assertRaisesRegex(FileNotFoundError, missing):
+                gen.generate()
 
     def test_incomplete_mapping_or_metric_is_rejected(self):
-        for group, key in (("extra_svg", "designer.save"), ("glyph", "tab.query"),
-                           ("glyph", "action.copy")):
+        for group, key in (("extra_svg", "designer.save"), ("extra_adwaita", "inspector.fullscreen"),
+                           ("extra_adwaita", "action.copy")):
             windows = gen.read(gen.WINDOWS)
             del windows[group][key]
             with self.assertRaises(ValueError):
                 gen.icons(self.registry, windows)
         windows = gen.read(gen.WINDOWS)
-        windows["glyph"]["object.schema"][1] = 0
+        windows["extra_adwaita"]["action.copy"] = "../edit-copy-symbolic"
         with self.assertRaises(ValueError):
             gen.icons(self.registry, windows)
+        with self.assertRaises(ValueError):
+            gen.icons({"icon": self.registry["icon"] * 2}, self.windows)
         for bad in (float("nan"), -1, True, "unknown"):
             doc = gen.read(SPEC / "metrics.toml")
             doc["tier"]["large"]["icon_box"] = bad
@@ -146,11 +190,34 @@ class CatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "sample.svg"
             for child in ('<use href="#icon"/>', '<path d="M0 0" opacity=".1"/>',
-                          '<path fill-rule="unknown" d="M1 2"/>', '<title>empty</title>'):
+                          '<path fill-rule="unknown" d="M1 2"/>', '<title>empty</title>',
+                          '<g transform="scale(2)"><path d="M0 0"/></g>',
+                          '<g transform=""><path d="M0 0"/></g>',
+                          '<path fill-opacity="NaN" d="M0 0"/>',
+                          '<path fill-opacity="inf" d="M0 0"/>',
+                          '<path fill-opacity="-0.1" d="M0 0"/>',
+                          '<path fill-opacity="1.1" d="M0 0"/>',
+                          '<path fill-opacity="0.4" fill="none" d="M0 0"/>',
+                          '<g stroke="black"><path fill-opacity="0.4" d="M0 0"/></g>'):
                 path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">'
                                 + child + '</svg>', encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "sample.svg"):
                     vector(path)
+
+    def test_plain_group_inherits_paint_and_keeps_opacity_local(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "sample.svg"
+            path.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">'
+                '<g transform="translate(1,1)" stroke="black"><g stroke="none" fill-rule="evenodd">'
+                '<path fill-opacity="0" d="M0 0"/><path d="M1 0"/>'
+                '<path fill-opacity="1" d="M1 1"/></g></g></svg>', encoding="utf-8")
+            icon = vector(path)
+            self.assertEqual(len(icon.findall(".//TranslateTransform")), 1)
+            shapes = icon.findall(".//Path")
+            self.assertEqual([p.get("Opacity") for p in shapes], ["0", None, "1"])
+            self.assertTrue(all(p.get("Data").startswith("F0 ") for p in shapes))
+            self.assertFalse(any("Opacity" in g.attrib for g in icon.iter("Canvas")))
 
     def test_svg_inheritance_and_wpf_geometry_encoding(self):
         # Check translation of a synthetic document, independent of product styling.

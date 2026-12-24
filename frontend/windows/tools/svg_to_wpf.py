@@ -11,7 +11,7 @@ PAINT = {"fill", "fill-rule", "stroke", "stroke-width", "stroke-linecap", "strok
 FIELDS = {
     "svg": {"viewBox", "width", "height"},
     "g": {"transform"},
-    "path": {"d"},
+    "path": {"d", "fill-opacity"},
     "rect": {"x", "y", "width", "height", "rx"},
     "ellipse": {"cx", "cy", "rx", "ry"},
 }
@@ -67,13 +67,14 @@ def draw(parent, canvas, inherited, brand):
         a = node.attrib
         style = inherited | {k: v for k, v in a.items() if k in PAINT}
         if tag == "g":
-            match = re.fullmatch(r"translate\(([^,]+),([^)]+)\)", a["transform"])
-            if not match:
-                raise ValueError("unsupported SVG group transform")
             group = ET.SubElement(canvas, "Canvas")
-            transform = ET.SubElement(group, "Canvas.RenderTransform")
-            ET.SubElement(transform, "TranslateTransform",
-                          X=number(match[1]), Y=number(match[2]))
+            if "transform" in a:
+                match = re.fullmatch(r"translate\(([^,]+),([^)]+)\)", a["transform"])
+                if not match:
+                    raise ValueError("unsupported SVG group transform")
+                transform = ET.SubElement(group, "Canvas.RenderTransform")
+                ET.SubElement(transform, "TranslateTransform",
+                              X=number(match[1]), Y=number(match[2]))
             draw(node, group, style, brand)
             continue
         if tag == "svg" or len(node):
@@ -81,6 +82,13 @@ def draw(parent, canvas, inherited, brand):
         shape = ET.SubElement(canvas, "Path")
         paint(shape, style, brand)
         if tag == "path":
+            if "fill-opacity" in a:
+                # WPF Path.Opacity would affect a stroke as well as the fill.
+                opacity = number(a["fill-opacity"])
+                if ("Fill" not in shape.attrib or "Stroke" in shape.attrib
+                        or not 0 <= float(opacity) <= 1):
+                    raise ValueError("expected fill-opacity in [0, 1] on a fill-only path")
+                shape.set("Opacity", opacity)
             # WPF defaults to EvenOdd. SVG defaults to Nonzero. Preserve each
             # subpath and original precision, including implicit repeated commands.
             rule = {"nonzero": "F1", "evenodd": "F0"}[style.get("fill-rule", "nonzero")]
