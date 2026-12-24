@@ -29,6 +29,26 @@ public sealed partial class BrowserView : IDisposable
     public event Action? ScopeActivated;
     public event Action<MetadataObject>? OpenRequested;
 
+    /// <summary>Toolbar categories follow the current Objects namespace, independent of previews.</summary>
+    public IEnumerable<MetadataKind> AvailableKinds => current == null ? [] : Groups();
+    public MetadataKind? ActiveKind => current?.Kind;
+    public event Action? KindChanged;
+
+    public Task ActivateKindAsync(MetadataKind kind)
+    {
+        tree.Dispatcher.VerifyAccess();
+        if (current == null || !AvailableKinds.Contains(kind)) return Task.CompletedTask;
+        // The toolbar changes Objects only. Keep tree selection, expansion and keyboard focus.
+        return ActivateScopeAsync(current with { Kind = kind });
+    }
+
+    private Task ActivateScopeAsync(Scope? scope)
+    {
+        if (disposed || scope == null) return Task.CompletedTask;
+        ScopeActivated?.Invoke();
+        return BrowseAsync(scope);
+    }
+
     public BrowserView(MetadataReader reader, string driverId)
     {
         ArgumentNullException.ThrowIfNull(reader);
@@ -203,6 +223,7 @@ public sealed partial class BrowserView : IDisposable
         }
         finally { projecting = false; }
         Select(null);
+        KindChanged?.Invoke();
         if (objects == null) ShowStatus();
         return ReadObjectsAsync(ct: ct);
     }
@@ -313,6 +334,12 @@ public sealed partial class BrowserView : IDisposable
         objects?.Dispose();
         ReleaseTree(tree);
         Navigation.IsEnabled = panel.IsEnabled = false;
+        if (current != null)
+        {
+            current = null;
+            KindChanged?.Invoke();
+        }
+        KindChanged = null;
         SelectionChanged = null;
         ScopeActivated = null;
         OpenRequested = null;

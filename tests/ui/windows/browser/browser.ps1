@@ -11,9 +11,37 @@ For activation supply the AutomationId of the external result and its exact acce
 param(
     [int]$ProcessId, [switch]$IsolatedDesktop,
     [ValidateSet('Browse','Paging','Retry','Enter','DoubleClick','Multi','Empty')][string]$Scenario = 'Browse',
-    [string]$ResultId, [string]$ResultName, [int]$WindowHandle
+    [string]$ResultId, [string]$ResultName, [int]$WindowHandle, [switch]$Headless
 )
 $ErrorActionPreference = 'Stop'
+if ($Headless) {
+    # Detached browser controls only. Host supplies synthetic RPC replies, never its window entry point.
+    $root = (Resolve-Path "$PSScriptRoot/../../../../frontend/windows").Path
+    $bin = "$root/src/Sqarvo.Desktop/bin/Release/net10.0-windows/win-x64"
+    $dotnet = (Get-Command dotnet.exe).Source
+    $sdk = (Get-Content -Raw "$root/global.json" | ConvertFrom-Json).sdk.version
+    $csc = "$(Split-Path $dotnet)/sdk/$sdk/Roslyn/bincore/csc.dll"
+    if (!(Test-Path "$bin/Sqarvo.dll") -or !(Test-Path $csc)) { 'BLOCKED: build Release x64 first'; exit 3 }
+    $out = Join-Path "$root/src/Sqarvo.Desktop/obj" ("browser-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $out | Out-Null
+    $local = 'Sqarvo','Sqarvo.Core','Sqarvo.Infrastructure','ICSharpCode.AvalonEdit','Grpc.Core.Api',
+        'Grpc.Net.Client','Grpc.Net.Common','Google.Protobuf','Microsoft.Extensions.Logging.Abstractions'
+    foreach ($name in $local) { Copy-Item -LiteralPath "$bin/$name.dll" -Destination $out }
+    $refs = ($local + @('netstandard','System.Private.CoreLib','System.Runtime','System.Console','System.Collections',
+        'System.Private.Uri','System.Collections.Immutable','System.Linq','System.ObjectModel','System.ComponentModel',
+        'System.ComponentModel.Primitives','System.Threading','System.Threading.Tasks','WindowsBase','System.Xaml',
+        'PresentationCore','PresentationFramework','UIAutomationTypes')) | ForEach-Object { "-reference:$bin/$_.dll" }
+    $target = "$out/BrowserControls"
+    & $dotnet $csc -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe -main:BrowserControls `
+        -define:BROWSER_CONTROLS "-out:$target.dll" @refs "$PSScriptRoot/BrowserPageTests.cs" `
+        "$PSScriptRoot/../inspection/Host.cs" "$PSScriptRoot/../inspection/ShellChecks.cs" `
+        "$root/src/Sqarvo.Desktop/Inspection/InspectionSession.cs"
+    if ($LASTEXITCODE) { exit 1 }
+    '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
+        Set-Content -Encoding Ascii "$target.runtimeconfig.json"
+    & $dotnet "$target.dll"
+    exit $LASTEXITCODE
+}
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $report = Join-Path ([IO.Path]::GetTempPath()) ("browser-uia-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $report | Out-Null

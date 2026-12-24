@@ -96,6 +96,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row"
+platform_notes.windows = "WPF TreeViewItem 只在当前行使用 brand.hover / brand.onHover，缩进只作用于内容。库、Schema 与分类加重，资源名称单行省略，完整名称保留在提示和可访问名称中。字体随 display.fontFamily。"
 parent = "object_tree.tree"
 display_name = "行模板（箭头 · 图标 · 名称 · 状态）"
 kind = "row"
@@ -120,6 +121,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row.expander"
+platform_notes.windows = "独立的原生 ToggleButton 绑定 IsExpanded，使用 tree_arrow_box 和 navigation_arrow_icon 对应的 tree.collapsed / tree.expanded。叶行保留对齐位置，箭头不占 Tab 顺序。"
 parent = "object_tree.tree.row"
 display_name = "行首箭头"
 kind = "control"
@@ -341,6 +343,7 @@ evidence = "test_04_tree.py::test_navigation_pointer_and_filter：在导航容�
 
 [[component]]
 id = "object_tree.search.box"
+platform_notes.windows = "原生 TextBox 在空值时显示用途提示，有词时提供可聚焦的清空按钮。清空与 Esc 都保留输入焦点，恢复已加载树的本地筛选结果。"
 parent = "object_tree.search"
 display_name = "搜索输入框"
 kind = "control"

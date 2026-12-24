@@ -6,6 +6,32 @@ using Sqarvo.Infrastructure.Metadata;
 
 namespace Sqarvo.Desktop.Browser;
 
+/// <summary>Reserve one density-specific indent per ancestor without narrowing the row background.</summary>
+internal sealed class TreeIndent : FrameworkElement
+{
+    public static readonly DependencyProperty StepProperty = DependencyProperty.Register(
+        nameof(Step), typeof(double), typeof(TreeIndent),
+        new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public double Step
+    {
+        get => (double)GetValue(StepProperty);
+        set => SetValue(StepProperty, value);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        var width = 0d;
+        var item = TemplatedParent;
+        while (item != null && ItemsControl.ItemsControlFromItemContainer(item) is TreeViewItem parent)
+        {
+            width += Step;
+            item = parent;
+        }
+        return new Size(width, 0);
+    }
+}
+
 public sealed partial class BrowserView
 {
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
@@ -16,6 +42,10 @@ public sealed partial class BrowserView
     private FrameworkElement BuildNavigation()
     {
         var root = new DockPanel();
+        root.Resources.MergedDictionaries.Add(panel.Resources);
+        root.SetResourceReference(TextBlock.FontFamilyProperty, "display.fontFamily");
+        root.SetResourceReference(FrameworkElement.LanguageProperty, "display.language");
+        root.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
         AutomationProperties.SetAutomationId(root, "object_tree");
         var bar = new DockPanel();
         bar.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_all");
@@ -25,6 +55,9 @@ public sealed partial class BrowserView
         reload.SetResourceReference(ContentControl.ContentProperty, "action.refresh");
         reload.SetResourceReference(FrameworkElement.WidthProperty, "icon_button_width");
         reload.SetResourceReference(FrameworkElement.HeightProperty, "icon_button_height");
+        reload.MinWidth = reload.MinHeight = 0;
+        reload.Padding = default;
+        reload.VerticalAlignment = VerticalAlignment.Center;
         reload.SetResourceReference(AutomationProperties.NameProperty, "object_tree.ctx_menu_refresh_connection");
         reload.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.ctx_menu_refresh_connection");
         reload.Click += async (_, _) => await LoadAsync(default);
@@ -33,8 +66,10 @@ public sealed partial class BrowserView
         AutomationProperties.SetAutomationId(search, "object_tree.search.box");
         search.SetResourceReference(AutomationProperties.NameProperty, "object_tree.search_placeholder");
         search.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.search_placeholder");
-        search.SetResourceReference(FrameworkElement.HeightProperty, "objects_filter_height");
-        search.VerticalContentAlignment = VerticalAlignment.Center;
+        search.SetResourceReference(FrameworkElement.StyleProperty, "BrowserSearch");
+        search.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
+        search.AddHandler(Button.ClickEvent, new RoutedEventHandler(ClearSearch));
+        panel.Filter.AddHandler(Button.ClickEvent, new RoutedEventHandler(ClearSearch));
         search.TextChanged += (_, _) => ApplySearch();
         bar.Children.Add(search);
         AutomationProperties.SetAutomationId(searchStatus, "object_tree.search.status");
@@ -43,6 +78,10 @@ public sealed partial class BrowserView
         root.Children.Add(searchStatus);
         AutomationProperties.SetAutomationId(tree, "object_tree.tree");
         tree.SetResourceReference(AutomationProperties.NameProperty, "object_tree.tree_name");
+        tree.SetResourceReference(Control.FontSizeProperty, "font_ui");
+        tree.SetResourceReference(Control.BackgroundProperty, "display.surface");
+        tree.BorderThickness = tree.Padding = default;
+        ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
         {
             if (disposed || replacing) return;
@@ -57,6 +96,14 @@ public sealed partial class BrowserView
         return root;
     }
 
+    private void ClearSearch(object sender, RoutedEventArgs e)
+    {
+        if (disposed || sender is not TextBox box || e.OriginalSource is not Button { Name: "Clear" }) return;
+        e.Handled = true;
+        box.Clear();
+        box.Focus();
+    }
+
     private Task ActivateScopeAsync(TreeViewItem item)
     {
         var scope = item.Tag switch
@@ -65,9 +112,7 @@ public sealed partial class BrowserView
             MetadataObject id when IsNamespace(id) => new Scope(id, MetadataKind.Table),
             _ => null
         };
-        if (disposed || scope == null) return Task.CompletedTask;
-        ScopeActivated?.Invoke();
-        return BrowseAsync(scope);
+        return ActivateScopeAsync(scope);
     }
 
     private bool IsNamespace(MetadataObject item) => item.Kind == MetadataKind.Schema ||
@@ -158,13 +203,17 @@ public sealed partial class BrowserView
     private TreeViewItem Node(MetadataNode node, ItemsControl owner)
     {
         var id = node.Reference;
-        var label = string.IsNullOrEmpty(node.DisplayName) ? id.Name : node.DisplayName;
+        var label = (id.Kind is MetadataKind.Catalog or MetadataKind.Schema) && !string.IsNullOrEmpty(node.DisplayName)
+            ? node.DisplayName : id.Name;
         var item = Row(id, Icon(id.Kind), label, id.Kind switch
         {
             MetadataKind.Catalog => "catalog." + id.Name,
             MetadataKind.Schema => "schema." + id.Name,
             _ => "object." + id.Name
         });
+        // Keep the service alias searchable even when the row shows the original object name.
+        if (!string.IsNullOrEmpty(node.DisplayName) && node.DisplayName != label)
+            TextSearch.SetText(item, node.DisplayName);
         item.ToolTip = Hint(id);
         AutomationProperties.SetHelpText(item, Hint(id));
         if (IsNamespace(id))
@@ -227,14 +276,17 @@ public sealed partial class BrowserView
 
     private TreeViewItem Row(object tag, string icon, string name, string suffix)
     {
-        var image = new ContentControl { Focusable = false };
+        var image = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
         image.SetResourceReference(ContentControl.ContentProperty, icon);
         image.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
-        var header = new StackPanel { Orientation = Orientation.Horizontal,
-            Background = System.Windows.Media.Brushes.Transparent };
-        header.SetResourceReference(FrameworkElement.MinHeightProperty, "navigation_row_height");
+        var header = new DockPanel { Background = System.Windows.Media.Brushes.Transparent };
         header.Children.Add(image);
-        header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis };
+        if ((tag is Scope or MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema }) &&
+            panel.TryFindResource("font_weight_heading") is double weight)
+            label.FontWeight = FontWeight.FromOpenTypeWeight((int)weight);
+        header.Children.Add(label);
         var row = new TreeViewItem { Header = header, Tag = tag, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
@@ -323,6 +375,7 @@ public sealed partial class BrowserView
                 continue;
             }
             var hit = ancestor || AutomationProperties.GetName(item).Contains(search.Text, StringComparison.OrdinalIgnoreCase)
+                || TextSearch.GetText(item).Contains(search.Text, StringComparison.OrdinalIgnoreCase)
                 || item.Tag is MetadataObject id && id.Name.Contains(search.Text, StringComparison.OrdinalIgnoreCase);
             var child = FilterTree(item, hit);
             item.Visibility = hit || child ? Visibility.Visible : Visibility.Collapsed;

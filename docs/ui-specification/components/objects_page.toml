@@ -92,6 +92,7 @@ evidence = "test_19_workspace_tabs.py 验证固定 Objects 不可拖拽，支持
 
 [[component]]
 id = "objects_page.toolbar"
+platform_notes.windows = "页首按范围路径、检索、刷新排列，路径省略时可查看全文。主工具栏的分类来自当前库或 Schema 的驱动分组，切换后激活固定页并保留树选择；重选同一分类保留筛选和已加载页。"
 parent = "objects_page"
 display_name = "对象工具栏"
 kind = "container"
@@ -178,6 +179,7 @@ evidence = "test_49_saved_queries.py 验证选中查询后可从更多对象操�
 
 [[component]]
 id = "objects_page.filter"
+platform_notes.windows = "原生 TextBox 显示本地化用途提示，非空时可用清空按钮或 Esc 恢复当前范围已加载的行，焦点回到检索框。"
 parent = "objects_page"
 display_name = "Objects 检索框"
 kind = "control"
@@ -240,6 +242,7 @@ evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_
 
 [[component]]
 id = "objects_page.table"
+platform_notes.windows = "原生 DataGrid 保留虚拟化和整行多选。行号右对齐，图标与原名同列，长名称可由行提示查阅。单击预览不切换浏览范围，选中使用 brand.pane / brand.onPane。字体随 display.fontFamily。"
 parent = "objects_page"
 display_name = "三列表格（行号 · 表名 · 类型）"
 platform_notes.linux = "PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。"
@@ -521,6 +524,7 @@ evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库
 
 [[component]]
 id = "objects_page.status"
+platform_notes.windows = "底部计数与列表共用内容区起点，保留匹配数、已加载数和读取状态。加载更多与重试靠右。"
 parent = "objects_page"
 display_name = "状态行"
 kind = "control"
