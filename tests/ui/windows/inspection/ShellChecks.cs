@@ -389,6 +389,64 @@ internal static class ShellChecks
         QueryHelp(twin.Profile.Id, "main");
         Retire(twin);
 
+        // object_tree, objects_page.scope, inspector.header, inspector.empty, shell.toolbar.target.
+        var sqliteRpc = new Host { EmptyTemp = true };
+        var sqlite = Synthetic("SQLite selection", "fixture", metadata:
+            (MetadataReader)Make(typeof(MetadataReader), sqliteRpc, "fixture"));
+        await Browse(sqlite);
+        var sqliteTree = NavigationTree();
+        var sqlitePanel = (FrameworkElement)((TabItem)tabs.Items[0]).Content;
+        var sqliteInspector = (FrameworkElement)BrowserPart(sqlite, "Inspector");
+        var sqliteRows = (DataGrid)sqlitePanel.FindName("Rows");
+        var main = sqliteTree.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "main" });
+        var temp = sqliteTree.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "temp" });
+        void CheckScope(TreeViewItem node, string database, string? identity)
+        {
+            string? Header(string part) => Host.Find(sqliteInspector, "inspector.header." + part) is { } line
+                ? AutomationProperties.GetName(line) : null;
+            var path = ((TextBlock)sqlitePanel.FindName("Scope")).Text;
+            if (sqliteTree.SelectedItem != node || !path.StartsWith(database + " ") ||
+                pages.CaptureTarget().Target is not { Database: null } binding || binding.ProfileId != sqlite.Profile.Id)
+                throw new InvalidOperationException($"SQLite selection, path or profile binding: {database} / {path}");
+            if (QueryHelp(sqlite.Profile.Name, "main").Contains("temp"))
+                throw new InvalidOperationException("New query borrowed SQLite temp");
+            Help(Command("shell.toolbar.tables"), sqlite.Profile.Name, database);
+            if (Header("name") != identity || (identity == null ? Host.Find(sqliteInspector, "inspector.header") != null :
+                Header("connection") != sqlite.Profile.Name ||
+                Header("type") != display.Text(identity == "t_first" ? "object_tree.kind_table" : "object_tree.kind_catalog")))
+                throw new InvalidOperationException($"SQLite Inspector: {identity ?? "empty"} / actual {Header("name") ?? "empty"}");
+            if (database == "temp" && (sqliteRows.Items.Count != 0 ||
+                ((ListBox)sqliteInspector.FindName("Rows")).Items.Count != 0 ||
+                ((ContentControl)sqliteInspector.FindName("Definition")).Content != null))
+                throw new InvalidOperationException("Stale main rows, fields or DDL in temp");
+        }
+        main.IsExpanded = true;
+        var mainTables = main.Items.OfType<TreeViewItem>().First();
+        mainTables.IsExpanded = true;
+        for (int n = 0; n < 100 && !mainTables.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject); n++)
+            await Task.Delay(10);
+        var firstTable = mainTables.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "t_first" });
+        firstTable.IsSelected = true;
+        CheckScope(firstTable, "main", "t_first");
+        temp.IsExpanded = true;
+        CheckScope(firstTable, "main", "t_first");
+        temp.IsSelected = true;
+        CheckScope(temp, "temp", "temp");
+        var emptyTables = temp.Items.OfType<TreeViewItem>().First();
+        emptyTables.IsExpanded = true;
+        CheckScope(temp, "temp", "temp");
+        emptyTables.IsSelected = true;
+        CheckScope(emptyTables, "temp", null);
+        main.IsSelected = true;
+        CheckScope(main, "main", "main");
+        temp.IsSelected = true;
+        var sqliteFilter = (TextBox)sqlitePanel.FindName("Filter");
+        sqliteFilter.Text = "absent";
+        sqliteFilter.Clear();
+        CheckScope(temp, "temp", "temp");
+        Retire(sqlite);
+        Console.WriteLine("PASS SQLite t_first -> temp -> empty Tables -> main -> temp, expand, filter and independent query scope");
+
         // inspector.pane_switch.ddl, inspector.object.info.children.view_ddl and shell.toolbar.target.
         static Grpc.Core.RpcException LostSession() => new(
             new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "fixture"),

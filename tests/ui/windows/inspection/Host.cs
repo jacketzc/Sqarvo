@@ -154,20 +154,21 @@ internal sealed class Host : CallInvoker
         if (failure != null) throw new InvalidOperationException("Switching", failure);
     }
 
+    internal static FrameworkElement? Find(DependencyObject parent, string id)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<FrameworkElement>())
+        {
+            if (AutomationProperties.GetAutomationId(child) == id) return child;
+            if (Find(child, id) is { } nested) return nested;
+        }
+        return null;
+    }
+
     // inspector.header, inspector.object.info, inspector.object.info.more, inspector.object.info.refresh,
     // inspector.object.info.columns.row, inspector.column.back, inspector.pane_switch.
     // Use the detached menu item directly. Opening a popup requires an interactive desktop.
     private async Task InspectorActions(InspectorView view, DisplayService display, CancellationToken token)
     {
-        static FrameworkElement? Find(DependencyObject parent, string id)
-        {
-            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<FrameworkElement>())
-            {
-                if (AutomationProperties.GetAutomationId(child) == id) return child;
-                if (Find(child, id) is { } nested) return nested;
-            }
-            return null;
-        }
         string? Header(string part) => Find(view, "inspector.header." + part) is { } line
             ? AutomationProperties.GetName(line) : null;
         var rows = (ListBox)view.FindName("Rows");
@@ -345,6 +346,7 @@ internal sealed class Host : CallInvoker
         if (!condition) throw new InvalidOperationException(step);
     }
 
+    internal bool EmptyTemp { get; set; }
     internal bool SchemaFixture { get; set; }
     internal int CatalogCount { get; set; } = 4;
     internal bool RootPaging { get; set; }
@@ -388,7 +390,7 @@ internal sealed class Host : CallInvoker
                 var isView = nodes.Filter?.Kinds.Contains(ObjectKind.View) == true;
                 var name = catalog ? "main" : isView ? "v_first" : TableName;
                 if (isView) await Task.Delay(30);
-                value = new ListNodesResponse
+                var reply = new ListNodesResponse
                 {
                     Page = new(),
                     Nodes = { new ObjectNode { DisplayName = name, Reference = new ObjectRef
@@ -397,6 +399,13 @@ internal sealed class Host : CallInvoker
                         Kind = catalog ? ObjectKind.Catalog : isView ? ObjectKind.View : ObjectKind.Table
                     } } }
                 };
+                if (EmptyTemp && catalog)
+                    reply.Nodes.Add(new ObjectNode { DisplayName = "temp", Reference = new ObjectRef
+                    {
+                        SessionId = Table.SessionId, Name = "temp", Kind = ObjectKind.Catalog
+                    } });
+                if (EmptyTemp && nodes.Parent.Name == "temp") reply.Nodes.Clear();
+                value = reply;
             }
             else if (request is GetColumnsRequest columns)
             {
