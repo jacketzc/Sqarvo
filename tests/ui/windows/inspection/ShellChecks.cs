@@ -467,6 +467,10 @@ internal static class ShellChecks
         sqliteFilter.Clear();
         CheckScope(temp, "temp", "temp");
         CheckCount(0);
+        tabs.SelectedItem = draft;
+        tabs.SelectedItem = tabs.Items[0];
+        CheckScope(temp, "temp", "temp");
+        CheckCount(0);
         Retire(sqlite);
         CheckEmptyInspector();
         Console.WriteLine("PASS SQLite t_first -> temp -> empty Tables -> main -> temp, expand, filter and independent query scope");
