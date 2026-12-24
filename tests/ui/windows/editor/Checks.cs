@@ -1,5 +1,6 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Input;
@@ -74,11 +75,53 @@ internal static partial class Checks
             await readOnly.PasteAsync("x") == EditorResult.ReadOnly && !readOnly.Undo() &&
             !readOnly.Redo() && readOnly.Capture().Raw == original, "read only");
         Require(!page.CanComplete && !page.CanExecuteQuery, "no command without focus");
+        await CheckResourceSwitch();
         await CheckComposition(page);
         await CheckPreflight(page);
         await CheckPasteBudget(page);
         await CheckStale(page);
         await CheckNativeEdits();
+    }
+
+    // tabs.query.editor / inspector.object.ddl — change resources on detached controls.
+    private static async Task CheckResourceSwitch()
+    {
+        using var page = new SqlEditor(SqlEditorMode.Query, Program.EditorName);
+        using var readOnly = new SqlEditor(SqlEditorMode.ReadOnly, Program.EditorName);
+        const string original = "SELECT '🙂中';\r\n";
+        Require(await page.LoadAsync(original) == EditorResult.Applied &&
+            await readOnly.LoadAsync("CREATE TABLE t (i INT);") == EditorResult.Applied &&
+            await page.PasteAsync("-- ") == EditorResult.Applied, "edit before resource switch");
+        page.Select(3, 6);
+        readOnly.Select(0, 6);
+        var draft = page.Capture();
+        var ddl = readOnly.Capture();
+        page.View.ApplyTemplate();
+        readOnly.View.ApplyTemplate();
+        foreach (bool contrast in new[] { false, true, false })
+        {
+            foreach (var view in new[] { page.View, readOnly.View })
+            {
+                view.Resources = new ResourceDictionary
+                {
+                    ["display.highContrast"] = contrast,
+                    ["display.monoFamily"] = SystemFonts.MessageFontFamily,
+                    ["font_data_cell"] = SystemFonts.MessageFontSize,
+                    ["display.foreground"] = SystemColors.WindowTextBrush,
+                    ["display.secondary"] = SystemColors.GrayTextBrush,
+                    ["display.background"] = SystemColors.WindowBrush,
+                    ["display.neutral"] = contrast ? SystemColors.WindowBrush : SystemColors.ControlBrush,
+                    ["brand.hover"] = contrast ? SystemColors.HighlightBrush : SystemColors.ControlBrush,
+                    ["brand.onHover"] = contrast ? SystemColors.HighlightTextBrush : SystemColors.ControlTextBrush
+                };
+            }
+            Require(page.Capture() == draft && readOnly.Capture() == ddl &&
+                !page.CanExecuteQuery && !readOnly.CanExecuteQuery, "resource switch preserves both selections and text");
+        }
+        Require(page.Undo() && page.Capture().Raw == original && page.Redo() &&
+            page.Capture().Raw == draft.Raw && !readOnly.Undo() &&
+            await readOnly.PasteAsync("x") == EditorResult.ReadOnly && readOnly.Capture() == ddl,
+            "resource switch preserves history and read-only guard");
     }
 
     private static async Task CheckComposition(SqlEditor page)

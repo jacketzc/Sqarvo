@@ -2,14 +2,33 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using ICSharpCode.AvalonEdit;
 using ICSharpCode.AvalonEdit.Editing;
+using ICSharpCode.AvalonEdit.Rendering;
 
 namespace Sqarvo.Desktop.Controls.Editor;
 
-// UIA ValuePattern has only a synchronous whole-document setter. Neither of
-// AvalonEdit's setters goes through preflight. Keep Value readable on both
-// peers, and let accessible editing use the same input commands as typing.
-internal sealed class EditorControl() : TextEditor(new InputArea())
+internal sealed class EditorControl : TextEditor
 {
+    internal EditorControl() : base(new InputArea())
+    {
+        SetResourceReference(FontFamilyProperty, "display.monoFamily");
+        SetResourceReference(FontSizeProperty, "font_data_cell");
+        SetResourceReference(ForegroundProperty, "display.foreground");
+        SetResourceReference(BackgroundProperty, "display.background");
+        SetResourceReference(LineNumbersForegroundProperty, "display.secondary");
+
+        // Keep AvalonEdit's native layers. DisplayService supplies the paired
+        // system brushes when high contrast is active.
+        TextArea.SetResourceReference(TextArea.SelectionBrushProperty, "brand.hover");
+        TextArea.SetResourceReference(TextArea.SelectionForegroundProperty, "brand.onHover");
+        TextArea.SelectionBorder = null;
+        TextArea.TextView.SetResourceReference(TextView.CurrentLineBackgroundProperty, "display.neutral");
+        TextArea.TextView.CurrentLineBorder = null;
+        Options.HighlightCurrentLine = true;
+    }
+
+    // UIA ValuePattern has only a synchronous whole-document setter. Neither of
+    // AvalonEdit's setters goes through preflight. Keep Value readable on both
+    // peers, and let accessible editing use the same input commands as typing.
     protected override AutomationPeer OnCreateAutomationPeer() => new EditorPeer(this);
 
     private sealed class EditorPeer(TextEditor control) : TextEditorAutomationPeer(control), IValueProvider
