@@ -92,9 +92,11 @@ internal sealed class PropertiesPanel : Grid
             stack.Children.Add(section);
         }
         var type = column.Type;
+        var typeName = ColumnTypeLabel.Resolve(type);
         Section("inspector.section_field_detail", new PropertiesPanel()
             .Add("inspector.column_label_name", column.Name)
-            .Add("inspector.column_label_type", type.OriginalTypeName), true);
+            .Add("inspector.column_label_type", typeName ?? "data_page.type_fallback_unknown",
+                localized: typeName is null), true);
         Section("inspector.section_type", new PropertiesPanel()
             .Add("table_design.field_length", type.Length?.ToString())
             .Add("table_design.field_precision", type.Precision?.ToString())

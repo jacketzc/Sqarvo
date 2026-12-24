@@ -2,6 +2,7 @@ global using System;
 global using System.Linq;
 global using System.Threading;
 global using System.Threading.Tasks;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
@@ -154,14 +155,16 @@ internal sealed class Host : CallInvoker
         if (failure != null) throw new InvalidOperationException("Switching", failure);
     }
 
-    internal static FrameworkElement? Find(DependencyObject parent, string id)
+    internal static FrameworkElement? Find(DependencyObject parent, string id) =>
+        Descendants<FrameworkElement>(parent).FirstOrDefault(child => AutomationProperties.GetAutomationId(child) == id);
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject parent) where T : FrameworkElement
     {
         foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<FrameworkElement>())
         {
-            if (AutomationProperties.GetAutomationId(child) == id) return child;
-            if (Find(child, id) is { } nested) return nested;
+            if (child is T match) yield return match;
+            foreach (var nested in Descendants<T>(child)) yield return nested;
         }
-        return null;
     }
 
     // inspector.header, inspector.object.info, inspector.object.info.more, inspector.object.info.refresh,
@@ -377,6 +380,59 @@ internal sealed class Host : CallInvoker
         Require(pages.Visibility == Visibility.Visible, "return without re-entering old field");
         Console.WriteLine("PASS inspector.object.info.columns: pending, late, empty, permission failure and recovery");
         Console.WriteLine("PASS inspector: identity, alias, More refresh, column detail, preview and restore");
+        await CheckFieldTypes(view, display, rows, (Button)Find(view, "inspector.column.back")!, token);
+        view.Select(Table);
+        while (rows.Items.Count != 2) await Task.Delay(5, token);
+    }
+
+    // inspector.object.info.columns.row, inspector.column, inspector.field, inspector.column.back.
+    private async Task CheckFieldTypes(InspectorView view, DisplayService display, ListBox rows, Button back,
+        CancellationToken token)
+    {
+        view.Select(Table with { Name = "field_types" });
+        while (rows.Items.Count != 5) await Task.Delay(5, token);
+        int before = calls;
+        var detail = (ScrollViewer)view.FindName("Detail");
+        var row = (Button)rows.ItemTemplate.LoadContent();
+        row.Resources.MergedDictionaries.Add(Application.Current.Resources);
+        string? Fact(string key) => Descendants<TextBox>(detail).SingleOrDefault(box => box.IsReadOnly &&
+            AutomationProperties.GetLabeledBy(box) is TextBlock label && label.Text == display.Text(key))?.Text;
+
+        async Task Check(string name, string? expected)
+        {
+            var column = rows.Items.OfType<MetadataColumn>().Single(c => c.Name == name);
+            row.DataContext = column;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            void CheckRowAndDetail()
+            {
+                var type = expected ?? display.Text("data_page.type_fallback_unknown");
+                var title = $"{name} · {type}";
+                Require(Descendants<TextBlock>(row).Any(text => text.Text == type), $"field type text for {name}");
+                Require(AutomationProperties.GetName(row) == title && (string)row.ToolTip == title,
+                    $"field type in accessible name and tooltip for {name}");
+                Require(ReferenceEquals(row.DataContext, column) && Fact("inspector.column_label_name") == name &&
+                    Fact("inspector.column_label_type") == type, $"field identity and type detail for {name}");
+            }
+            row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckRowAndDetail();
+            if (expected == null)
+            {
+                foreach (var language in new[] { "zh", "en" })
+                {
+                    display.SetLanguage(language);
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    CheckRowAndDetail();
+                }
+            }
+            back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        await Check("untyped", "binary");
+        await Check("blank", "datetime");
+        await Check("unknown", null);
+        await Check("unsupported", "unsupported");
+        await Check("declared", " VaRcHaR(32) ");
+        Require(calls == before, "field type and language changes reuse the original metadata");
+        Console.WriteLine("PASS inspector field types: blank, unknown en/zh/en, unsupported, verbatim, identity and no reread");
     }
 
     private async Task Check(MetadataReader reader)
@@ -520,6 +576,19 @@ internal sealed class Host : CallInvoker
                     value = await late.Task;
                 }
                 else if (columns.Object.Name == "empty_fields") value = new GetColumnsResponse();
+                else if (columns.Object.Name == "field_types") value = new GetColumnsResponse
+                {
+                    Columns =
+                    {
+                        new ColumnMeta { Name = "untyped", Type = new() { Kind = ColumnTypeKind.ColumnTypeBinary } },
+                        new ColumnMeta { Name = "blank", Type = new()
+                            { Kind = ColumnTypeKind.ColumnTypeDatetime, OriginalTypeName = " \t " } },
+                        new ColumnMeta { Name = "unknown", Type = new() },
+                        new ColumnMeta { Name = "unsupported", Type = new() { Kind = ColumnTypeKind.ColumnTypeUnsupported } },
+                        new ColumnMeta { Name = "declared", Type = new()
+                            { Kind = ColumnTypeKind.ColumnTypeText, OriginalTypeName = " VaRcHaR(32) " } }
+                    }
+                };
                 else if (columns.Object.Name == "denied_fields")
                     throw new RpcException(new Status(StatusCode.PermissionDenied, "fixture"),
                         new Grpc.Core.Metadata { { "sqarvo-error-code", "metadata.permission_denied" } });
