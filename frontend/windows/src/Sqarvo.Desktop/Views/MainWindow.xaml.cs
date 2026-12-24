@@ -96,6 +96,7 @@ public partial class MainWindow : Window
                 .Replace("{tier}", display.Text("shell.menu.tier_" + tier));
         }
         foreach (var draft in drafts.Values) RefreshDraft(draft);
+        UpdateToolbar();
         Panes.Refresh();
     }
 
@@ -150,6 +151,7 @@ public partial class MainWindow : Window
         }
         if (closing) return;
         ShowWorkspace();
+        RunConnectionAction(ReloadAsync);
         monitoring = ObserveAsync(service);
         Startup.Visibility = Visibility.Collapsed;
     }

@@ -361,6 +361,7 @@ evidence = "§1.4 帮助 → 关于 Squarvo；show_about 的「已打开只前�
 
 [[component]]
 id = "shell.toolbar"
+platform_notes.windows = "原生 ToolBar 按当前浏览范围提供对象种类，切换时保留树选择。不同连接的草稿不借用浏览会话。低频操作随可用宽度进入溢出菜单。目标显示当前连接别名，面板控制独立于操作区。"
 parent = "shell"
 display_name = "主工具条"
 kind = "container"

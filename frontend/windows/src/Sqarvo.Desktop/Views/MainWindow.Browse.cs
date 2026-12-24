@@ -14,6 +14,7 @@ public partial class MainWindow
     {
         internal BrowserView View => view;
         internal InspectorView Inspector => inspector;
+        internal bool TreeSelection { get; set; }
         internal MetadataObject? Selection { get; set; }
         public void Dispose()
         {
@@ -32,7 +33,16 @@ public partial class MainWindow
         var profile = connection.Profile;
         var view = new BrowserView(connection.Metadata, profile.Fields.Driver);
         var inspector = new InspectorView(connection.Metadata, profile.Fields.Driver);
+        inspector.ConnectionName = profile.Name;
         var host = new BrowserHost(view, inspector);
+        view.KindChanged += UpdateToolbar;
+        view.Navigation.AddHandler(TreeView.SelectedItemChangedEvent,
+            new RoutedPropertyChangedEventHandler<object>((_, args) =>
+            {
+                host.TreeSelection = args.NewValue != null;
+                if (connection == selected && nodes.TryGetValue(profile.Id, out var row))
+                    SetProfileHighlight(row, row.IsSelected && !host.TreeSelection);
+            }));
         browsers.Add(connection, host);
         view.ScopeActivated += () =>
         {
@@ -53,7 +63,7 @@ public partial class MainWindow
                 var raw = await connection.Metadata.GetDdlAsync(target, Token);
                 var snapshot = await Task.Run(() => DefinitionSnapshot.Create(raw, profile.Fields.Driver), Token);
                 if (!closing && selected == connection && host.Selection == target)
-                    DefinitionPane.Open(this, snapshot);
+                    DefinitionPane.Open(this, snapshot, profile.Name);
             }
             catch (Exception)
             {
@@ -69,6 +79,7 @@ public partial class MainWindow
     {
         if (selected != null) browsers[selected].Inspector.SetVisible(false);
         selected = null;
+        UpdateToolbar();
         pages.Navigation = new(Target(profile), null);
         pages.ObjectsScope = null;
         explorer.Content = null;
@@ -88,6 +99,8 @@ public partial class MainWindow
         Panes.Inspector.Content = host.Inspector;
         tabs.SelectedItem = objects;
         if (!nodes[connection.Profile.Id].IsSelected) nodes[connection.Profile.Id].IsSelected = true;
+        SetProfileHighlight(nodes[connection.Profile.Id], !host.TreeSelection);
+        UpdateToolbar();
         host.Inspector.SetVisible(Panes.InspectorVisible);
         host.Inspector.Select(host.Selection);
     }

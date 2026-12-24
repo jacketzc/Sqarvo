@@ -32,7 +32,7 @@ $refs = ($local + @('netstandard','System.Private.CoreLib','System.Runtime','Sys
     'System.ComponentModel.Primitives','System.Threading','System.Threading.Tasks','WindowsBase','System.Xaml','PresentationCore',
     'PresentationFramework','UIAutomationTypes')) | ForEach-Object { "-reference:$bin/$_.dll" }
 $target = "$out/InspectorHost"
-& $dotnet $csc -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs "$PSScriptRoot/Host.cs" "$root/src/Sqarvo.Desktop/Inspection/InspectionSession.cs"
+& $dotnet $csc -nologo -noconfig -nostdlib -warnaserror+ -nullable:enable -target:exe "-out:$target.dll" @refs "$PSScriptRoot/Host.cs" "$PSScriptRoot/ShellChecks.cs" "$root/src/Sqarvo.Desktop/Inspection/InspectionSession.cs"
 if ($LASTEXITCODE) { exit 1 }
 '{"runtimeOptions":{"framework":{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}}}' |
     Set-Content -Encoding Ascii "$target.runtimeconfig.json"

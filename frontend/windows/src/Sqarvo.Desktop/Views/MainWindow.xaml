@@ -4,31 +4,105 @@
         xmlns:views="clr-namespace:Sqarvo.Desktop.Views"
         xmlns:vm="clr-namespace:Sqarvo.Desktop.ViewModels"
         Title="{Binding Title}" AutomationProperties.AutomationId="shell.window"
+        FontFamily="{DynamicResource display.fontFamily}"
         Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}"
         Background="{DynamicResource display.background}" Foreground="{DynamicResource display.foreground}"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
+        <ControlTemplate x:Key="CommandFace" TargetType="ButtonBase">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource radius_sm_corners}"
+                    Padding="{TemplateBinding Padding}" BorderThickness="{TemplateBinding BorderThickness}"
+                    BorderBrush="{TemplateBinding BorderBrush}">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.secondary}"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True">
+                    <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.neutral}"/>
+                    <Setter TargetName="Face" Property="TextElement.Foreground" Value="{DynamicResource display.disabled}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+        <Style x:Key="WorkspaceAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Template" Value="{StaticResource CommandFace}"/>
+            <Setter Property="Padding" Value="{DynamicResource tab_padding_h_horizontal}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Background" Value="{DynamicResource display.neutral}"/>
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Margin" Value="{DynamicResource gap_xs_end}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_title_weight}"/>
+        </Style>
+        <Style x:Key="WorkspaceIcon" TargetType="Button" BasedOn="{StaticResource WorkspaceAction}">
+            <Setter Property="Padding" Value="{DynamicResource gap_xxs_all}"/>
+            <Setter Property="Width" Value="{DynamicResource icon_button_width}"/>
+            <Setter Property="Height" Value="{DynamicResource icon_button_height}"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <ControlTemplate x:Key="ProfileRow" TargetType="TreeViewItem">
+            <Border x:Name="Row" BorderThickness="1" Padding="{DynamicResource gap_sm_horizontal}" MinHeight="{DynamicResource navigation_row_height}"
+                    Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
+                    Background="{TemplateBinding Background}">
+                <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource display.secondary}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
         <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
-            <Setter Property="MinHeight" Value="{DynamicResource tab_strip_height}"/>
-            <Style.Triggers>
-                <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource display.accent}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource brand.onAccent}"/>
-                </Trigger>
-            </Style.Triggers>
+            <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Face" Padding="{DynamicResource tab_padding_h_horizontal}"
+                                Margin="{DynamicResource gap_xxs_end}" Background="Transparent"
+                                CornerRadius="{DynamicResource tab_radius_corners}">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource brand.pane}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
-        <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
-            <Style.Triggers>
-                <Trigger Property="IsMouseDirectlyOver" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource brand.hover}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource brand.onHover}"/>
-                </Trigger>
-                <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource display.accent}"/>
-                    <Setter Property="Foreground" Value="{DynamicResource brand.onAccent}"/>
-                </Trigger>
-            </Style.Triggers>
-        </Style>
+        <ControlTemplate x:Key="WorkspaceTabs" TargetType="TabControl">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource tab_strip_height}"
+                           Background="{DynamicResource display.surface}">
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                        <Button x:Name="AddQuery" Command="{x:Static views:MainWindow.NewQuery}"
+                                Content="{DynamicResource action.new_query}" Style="{StaticResource WorkspaceIcon}"
+                                AutomationProperties.AutomationId="tabs.strip.new" ToolTip="{DynamicResource shell.tooltip_new_query}"
+                                AutomationProperties.Name="{DynamicResource shell.toolbar_new_query}"/>
+                        <Button Click="ShowTabList" Style="{StaticResource WorkspaceIcon}" Content="{DynamicResource tab.list}"
+                                AutomationProperties.AutomationId="tabs.strip.list" ToolTip="{DynamicResource tabs.tab_list}"
+                                AutomationProperties.Name="{DynamicResource tabs.tab_list}"/>
+                    </StackPanel>
+                    <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                        <TabPanel IsItemsHost="True" VerticalAlignment="Center" Margin="{DynamicResource gap_xs_all}"/>
+                    </ScrollViewer>
+                </DockPanel>
+                <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+            </DockPanel>
+        </ControlTemplate>
     </Window.Resources>
     <Window.DataContext>
         <vm:MainWindowViewModel />
@@ -41,15 +115,11 @@
         <CommandBinding Command="ApplicationCommands.Close" Executed="CloseWindow"/>
     </Window.CommandBindings>
     <DockPanel>
-        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}" Margin="{DynamicResource gap_xs_all}"
-                   AutomationProperties.AutomationId="shell.toolbar"
-                   AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+        <DockPanel DockPanel.Dock="Top" Background="{DynamicResource display.surface}">
             <ContentControl DockPanel.Dock="Left" Content="{DynamicResource brand.logo}" Focusable="False"
                             Width="{DynamicResource icon_button_height}" Height="{DynamicResource icon_button_height}"
                             Margin="{DynamicResource gap_sm_all}" VerticalAlignment="Center"/>
-            <views:LayoutCommands x:Name="LayoutButtons" DockPanel.Dock="Right"
-                                  VerticalAlignment="Center" Margin="{DynamicResource gap_md_end}" />
-            <Menu DockPanel.Dock="Left" VerticalAlignment="Center" AutomationProperties.AutomationId="shell.menu">
+            <Menu VerticalAlignment="Center" AutomationProperties.AutomationId="shell.menu">
                 <MenuItem x:Name="FileMenu" Header="{DynamicResource shell.menu.file}">
                     <MenuItem Header="{DynamicResource shell.menu.quit}" Command="ApplicationCommands.Close" InputGestureText="Ctrl+Q" />
                 </MenuItem>
@@ -73,11 +143,20 @@
                     <MenuItem Header="{DynamicResource shell.reset_layout}" Click="ResetLayout" AutomationProperties.AutomationId="shell.menu.reset_layout" />
                 </MenuItem>
             </Menu>
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Top" MinHeight="{DynamicResource toolbar_height}" Margin="{DynamicResource gap_xs_all}"
+                   AutomationProperties.AutomationId="shell.toolbar"
+                   AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+            <views:LayoutCommands x:Name="LayoutButtons" DockPanel.Dock="Right"
+                                  VerticalAlignment="Center" Margin="{DynamicResource gap_md_end}" />
+            <TextBlock x:Name="CommandTarget" DockPanel.Dock="Right" MaxWidth="{DynamicResource tab_max_width}"
+                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="{DynamicResource gap_sm_horizontal}"
+                       Foreground="{DynamicResource display.secondary}" AutomationProperties.AutomationId="shell.toolbar.target"/>
             <ToolBarTray IsLocked="True" VerticalAlignment="Center">
                 <ToolBar x:Name="Commands" Visibility="Collapsed" AutomationProperties.Name="{DynamicResource shell.toolbar_name}" />
             </ToolBarTray>
         </DockPanel>
-        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}"
+        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}" Background="{DynamicResource display.surface}" FontSize="{DynamicResource font_status}"
                    AutomationProperties.AutomationId="shell.status" AutomationProperties.Name="{DynamicResource shell.layout_status}">
             <StatusBarItem><TextBlock x:Name="SqlSummary" /></StatusBarItem>
             <StatusBarItem><TextBlock x:Name="LastRefresh" /></StatusBarItem>

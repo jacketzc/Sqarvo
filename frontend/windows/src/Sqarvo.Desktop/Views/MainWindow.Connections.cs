@@ -12,7 +12,7 @@ public partial class MainWindow
     private readonly ContentControl explorer = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch,
         VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly TabControl tabs = new();
-    private readonly TabItem objects = new() { Header = "Objects" };
+    private readonly TabItem objects = new();
     private readonly TextBlock connectionMessage = new() { TextWrapping = TextWrapping.Wrap };
     private readonly RoutedUICommand newConnection = new();
     private readonly Dictionary<string, WorkspaceConnection> active = [];
@@ -36,6 +36,7 @@ public partial class MainWindow
     private static Button ActionButton(string id, string label, string? icon = null)
     {
         var button = new Button();
+        button.SetResourceReference(StyleProperty, icon == null ? "WorkspaceAction" : "WorkspaceIcon");
         AutomationProperties.SetAutomationId(button, id);
         button.SetResourceReference(AutomationProperties.NameProperty, label);
         button.SetResourceReference(ToolTipProperty, label);
@@ -53,10 +54,12 @@ public partial class MainWindow
         refresh.Click += (_, _) => RunConnectionAction(ReloadAsync);
         DockPanel.SetDock(refresh, Dock.Right);
         heading.Children.Add(refresh);
-        heading.Children.Add(LabelFor("object_tree.connections"));
+        var title = LabelFor("object_tree.connections");
+        title.SetResourceReference(FontWeightProperty, "font_weight_heading_weight");
+        heading.Children.Add(title);
         DockPanel.SetDock(heading, Dock.Top);
         navigation.Children.Add(heading);
-        connectionMessage.SetResourceReference(MarginProperty, "gap_md_all");
+        connectionMessage.SetResourceReference(MarginProperty, "gap_sm_horizontal");
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
         DockPanel.SetDock(connectionMessage, Dock.Top);
         navigation.Children.Add(connectionMessage);
@@ -64,11 +67,18 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(connections, "object_tree.connections");
         DockPanel.SetDock(connections, Dock.Top);
         connections.SetResourceReference(MaxHeightProperty, "workspace_target_height");
+        connections.BorderThickness = new Thickness(0);
+        connections.SetResourceReference(BackgroundProperty, "display.surface");
+        ScrollViewer.SetHorizontalScrollBarVisibility(connections, ScrollBarVisibility.Disabled);
         navigation.Children.Add(connections);
         navigation.Children.Add(explorer);
         Panes.Navigation.Content = navigation;
         AutomationProperties.SetAutomationId(objects, "objects.page");
+        objects.SetResourceReference(HeaderedContentControl.HeaderProperty, "tab.objects");
+        objects.ToolTip = "Objects";
+        AutomationProperties.SetName(objects, "Objects");
         objects.Content = LabelFor("shell.title_not_connected");
+        tabs.SetResourceReference(TemplateProperty, "WorkspaceTabs");
         tabs.Items.Add(objects);
         Panes.Workspace.Content = tabs;
         Panes.Inspector.Content = LabelFor("objects_page.empty_title");
@@ -80,7 +90,7 @@ public partial class MainWindow
         var menu = new MenuItem { Command = newConnection, InputGestureText = "Ctrl+N" };
         menu.SetResourceReference(HeaderedItemsControl.HeaderProperty, "shell.menu.new_connection");
         FileMenu.Items.Insert(0, menu);
-        var connectButton = ActionButton("shell.toolbar.connect", "shell.menu.new_connection");
+        var connectButton = ToolbarAction("connect", "tree.connection");
         connectButton.SetResourceReference(BackgroundProperty, "brand.primary");
         connectButton.SetResourceReference(ForegroundProperty, "brand.onAccent");
         connectButton.SetResourceReference(MarginProperty, "gap_sm_end");
@@ -96,7 +106,7 @@ public partial class MainWindow
         Commands.Items.Add(restart);
         Commands.Visibility = Visibility.Visible;
         SetupDrafts();
-        RunConnectionAction(ReloadAsync);
+        SetupCategories();
     }
 
     private void RunConnectionAction(Func<Task> action)
@@ -146,18 +156,58 @@ public partial class MainWindow
         if (nodes.Remove(profile.Id, out var item)) connections.Items.Remove(item);
     }
 
+    private sealed class ProfileItem(UIElement indicator) : TreeViewItem
+    {
+        public void SetOnline(bool connected)
+        {
+            indicator.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+            SetResourceReference(AutomationProperties.ItemStatusProperty,
+                connected ? "object_tree.badge_connected" : "object_tree.badge_disconnected");
+        }
+    }
+
+    private void SetOnline(string id, bool connected)
+    {
+        if (nodes.TryGetValue(id, out var node) && node is ProfileItem profile)
+            profile.SetOnline(connected);
+    }
+
+    private static void SetProfileHighlight(TreeViewItem node, bool highlighted)
+    {
+        if (highlighted) node.SetResourceReference(BackgroundProperty, "brand.hover");
+        else node.Background = System.Windows.Media.Brushes.Transparent;
+        node.SetResourceReference(ForegroundProperty, highlighted ? "brand.onHover" : "display.foreground");
+    }
+
     private void AddProfile(ProfileInfo profile)
     {
         if (nodes.ContainsKey(profile.Id)) RemoveProfile(profile);
         profiles[profile.Id] = profile;
-        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        var header = new DockPanel();
+        var online = new System.Windows.Shapes.Ellipse { Visibility = Visibility.Collapsed };
+        online.SetResourceReference(WidthProperty, "status_dot_diameter");
+        online.SetResourceReference(HeightProperty, "status_dot_diameter");
+        online.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "display.online");
+        online.SetResourceReference(ToolTipProperty, "object_tree.badge_connected");
+        DockPanel.SetDock(online, Dock.Right);
+        header.Children.Add(online);
         var image = new ContentControl();
         image.SetResourceReference(ContentProperty, profile.Fields.Driver == "sqlite" ?
             "tree.connection.local" : "tree.connection");
         image.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(image);
-        header.Children.Add(new TextBlock { Text = profile.Name });
-        var item = new TreeViewItem { Header = header, Tag = profile };
+        var name = new TextBlock { Text = profile.Name, TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center };
+        name.SetResourceReference(FontWeightProperty, "font_weight_heading_weight");
+        name.SetResourceReference(MarginProperty, "gap_sm_end");
+        header.Children.Add(name);
+        var item = new ProfileItem(online) { Header = header, Tag = profile };
+        item.SetResourceReference(TemplateProperty, "ProfileRow");
+        item.ToolTip = profile.Name;
+        item.Background = System.Windows.Media.Brushes.Transparent;
+        item.SetResourceReference(ForegroundProperty, "display.foreground");
+        item.Unselected += (_, _) => SetProfileHighlight(item, false);
+        item.SetResourceReference(AutomationProperties.ItemStatusProperty, "object_tree.badge_disconnected");
         AutomationProperties.SetName(item, profile.Name);
         AutomationProperties.SetAutomationId(item, "profile." + profile.Id);
         item.ContextMenu = new ContextMenu();
@@ -186,6 +236,7 @@ public partial class MainWindow
             {
                 Add("object_tree.ctx_menu_connect_saved", () => ConnectAsync(profile));
                 Add("object_tree.ctx_menu_edit_saved", () => EditAsync(profile));
+                context.Items.Add(new Separator());
                 Add("object_tree.ctx_menu_delete_saved", () => DeleteAsync(profile));
             }
         };
@@ -204,6 +255,7 @@ public partial class MainWindow
         item.Selected += (_, e) =>
         {
             if (e.OriginalSource != item) return;
+            SetProfileHighlight(item, true);
             if (active.TryGetValue(profile.Id, out var connection)) Activate(connection);
             else SelectDisconnected(profile);
         };
@@ -262,12 +314,14 @@ public partial class MainWindow
         if (registration == null) throw new InvalidOperationException("Conflicting session ownership");
         registrations.Add(connected, registration);
         active.Add(profile.Id, connected);
+        SetOnline(profile.Id, true);
         await CreateBrowserAsync(connected);
     }
 
     private async Task DisconnectAsync(WorkspaceConnection connection)
     {
         active.Remove(connection.Profile.Id);
+        SetOnline(connection.Profile.Id, false);
         RetireBrowser(connection);
         await connection.DisposeAsync();
         if (registrations.Remove(connection, out var registration)) pages.ConfirmBrowseReleased(registration);

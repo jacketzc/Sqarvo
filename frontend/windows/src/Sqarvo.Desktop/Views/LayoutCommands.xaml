@@ -5,10 +5,25 @@
     <StackPanel Orientation="Horizontal">
         <StackPanel.Resources>
             <Style TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+                <Setter Property="Template" Value="{DynamicResource CommandFace}"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Padding" Value="{DynamicResource gap_sm_horizontal}"/>
                 <Setter Property="MinWidth" Value="{DynamicResource min_target}" />
                 <Setter Property="MinHeight" Value="{DynamicResource min_target}" />
                 <Setter Property="Height" Value="{DynamicResource toolbar_button_height}" />
                 <Setter Property="Margin" Value="{DynamicResource gap_xxs_end}" />
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource display.hover}"/>
+                    </Trigger>
+                    <Trigger Property="IsChecked" Value="True">
+                        <Setter Property="Background" Value="{DynamicResource brand.pane}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                    </Trigger>
+                </Style.Triggers>
             </Style>
         </StackPanel.Resources>
         <ToggleButton x:Name="Navigation" AutomationProperties.AutomationId="layout.navigation"

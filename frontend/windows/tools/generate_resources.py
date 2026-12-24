@@ -130,6 +130,12 @@ def metrics(document, density):
         if key.startswith("gap_") or key == "inspector_gap":
             ET.SubElement(resources, "Thickness", {"x:Key": key + "_all"}).text = value
             ET.SubElement(resources, "Thickness", {"x:Key": key + "_end"}).text = "0,0," + value + ",0"
+        if key in ("tab_radius", "radius_sm"):
+            ET.SubElement(resources, "CornerRadius", {"x:Key": key + "_corners"}).text = value
+        if key in ("tab_padding_h", "toolbar_padding_h", "gap_xs", "gap_sm"):
+            ET.SubElement(resources, "Thickness", {"x:Key": key + "_horizontal"}).text = f"{value},0"
+        if key.startswith("font_weight_"):
+            ET.SubElement(resources, "FontWeight", {"x:Key": key + "_weight"}).text = value
     return resources
 
 
@@ -177,6 +183,12 @@ def generate(root=ROOT):
         outputs[f"Strings.{language}.xaml"] = serialize(texts)
     for tier in DENSITIES:
         resources = metrics(document, tier)
+        for theme in ("light", "dark"):
+            scheme = ET.parse(root / f"frontend/linux/resources/styles/sqarvo-sql-{theme}.xml")
+            for color in scheme.findall("color"):
+                name = color.attrib["name"].replace("sql_", "sql.")
+                ET.SubElement(resources, "SolidColorBrush",
+                              {"x:Key": f"{theme}.{name}", "Color": color.attrib["value"]})
         add_icons(resources, root, document["tier"][tier], catalog)
         keys = text_keys.copy()
         for item in resources:

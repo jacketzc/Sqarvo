@@ -30,14 +30,15 @@ public sealed class DisplayService : IDisposable
     private readonly ResourceDictionary resources = new();
     private readonly Dictionary<string, ResourceDictionary> tiers = new();
     // docs/ui-specification/design-principles.md, shared Sqarvo palette.
-    private static readonly Brush Deep = Brand(0x5B, 0x32, 0x56);
-    private static readonly Brush Mid = Brand(0xA6, 0x6F, 0xA0);
-    private static readonly Brush Soft = Brand(0xD8, 0xB7, 0xD3);
-    private static readonly Brush SelectedPane = Brand(0xA6, 0x6F, 0xA0, .45);
+    private sealed record Palette(Brush Deep, Brush Mid, Brush Soft, Brush OnSoft);
+    private static readonly Palette Light = new(Brand(0x5B, 0x32, 0x56), Brand(0xA6, 0x6F, 0xA0),
+        Brand(0xD8, 0xB7, 0xD3), Brushes.Black);
+    private static readonly Palette Dark = new(Brand(0x7A, 0x45, 0x6F), Brand(0xB9, 0x8A, 0xB2),
+        Brand(0x4A, 0x2E, 0x45), Brand(0xF3, 0xE7, 0xEF));
 
-    private static Brush Brand(byte r, byte g, byte b, double opacity = 1)
+    private static Brush Brand(byte r, byte g, byte b)
     {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b)) { Opacity = opacity };
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
         brush.Freeze();
         return brush;
     }
@@ -73,6 +74,7 @@ public sealed class DisplayService : IDisposable
             preferences.Language is "zh" or "en" ? preferences.Language : "system");
 
         ApplyTier(FittingTier(Preferences.Tier));
+        resources["display.monoFamily"] = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
         ApplyLanguage(Preferences.Language);
         ApplyTheme(Preferences.Theme);
         app.Resources.MergedDictionaries.Add(resources);
@@ -163,6 +165,9 @@ public sealed class DisplayService : IDisposable
             else resources.MergedDictionaries[1] = catalog;
             Language = resolved;
             resources["display.language"] = XmlLanguage.GetLanguage(resolved == "zh" ? "zh-CN" : "en");
+            resources["display.fontFamily"] = new FontFamily(resolved == "zh"
+                ? "Microsoft YaHei UI, Segoe UI Variable, Segoe UI"
+                : "Segoe UI Variable, Segoe UI, Microsoft YaHei UI");
         }
         Preferences = next;
     }
@@ -241,8 +246,11 @@ public sealed class DisplayService : IDisposable
         }
         var foreground = Token("TextFillColorPrimaryBrush", SystemColors.WindowTextBrush);
         var background = Token("ApplicationBackgroundBrush", SystemColors.WindowBrush);
-        var primary = HighContrast ? SystemColors.HighlightBrush : Deep;
-        var selected = HighContrast ? SystemColors.HighlightBrush : Mid;
+        bool dark = EffectiveTheme == "dark" || EffectiveTheme == "system" &&
+            background is SolidColorBrush surface && surface.Color.G < 128;
+        var palette = dark ? Dark : Light;
+        var primary = HighContrast ? SystemColors.HighlightBrush : palette.Deep;
+        var selected = HighContrast ? SystemColors.HighlightBrush : palette.Mid;
         var onAccent = HighContrast ? SystemColors.HighlightTextBrush : Brushes.White;
         Put("display.foreground", foreground);
         Put("display.secondary", Token("TextFillColorSecondaryBrush", SystemColors.WindowTextBrush));
@@ -253,10 +261,17 @@ public sealed class DisplayService : IDisposable
         Put("display.accent", selected);
         Put("brand.primary", primary);
         Put("brand.onAccent", onAccent);
-        Put("brand.hover", HighContrast ? SystemColors.HighlightBrush : Soft);
-        Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : Token("TextFillColorLightPrimaryBrush", Deep));
-        Put("brand.pane", HighContrast ? SystemColors.HighlightBrush : SelectedPane);
+        Put("brand.onMid", HighContrast ? SystemColors.HighlightTextBrush : Brushes.Black);
+        Put("brand.hover", HighContrast ? SystemColors.HighlightBrush : palette.Soft);
+        Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : palette.OnSoft);
+        Put("display.neutral", Token("ControlFillColorDefaultBrush", SystemColors.ControlBrush));
+        Put("display.hover", Token("SubtleFillColorSecondaryBrush", SystemColors.ControlLightBrush));
+        Put("brand.pane", Token("SubtleFillColorTertiaryBrush", SystemColors.HighlightBrush));
         Put("brand.onPane", HighContrast ? SystemColors.HighlightTextBrush : foreground);
+        Put("display.online", Token("SystemFillColorSuccessBrush", foreground));
+        Put("display.dirty", Token("SystemFillColorCautionBrush", foreground));
+        foreach (var role in new[] { "sql.keyword", "sql.string", "sql.number", "sql.comment", "sql.function" })
+            Put(role, HighContrast ? foreground : resources.MergedDictionaries[0][(dark ? "dark." : "light.") + role]);
         Put("display.highContrast", HighContrast);
     }
 

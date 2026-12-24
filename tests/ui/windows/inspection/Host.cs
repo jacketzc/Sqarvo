@@ -74,6 +74,7 @@ internal sealed class Host : CallInvoker
         var shell = (Window)Activator.CreateInstance(typeof(Sqarvo.Desktop.Views.MainWindow),
             BindingFlags.Instance | BindingFlags.NonPublic, null, [display, null], null)!;
         // Construct BAML only. Never show the shell or run its Loaded/production startup path.
+        ShellChecks.Run(shell, display);
         var themes = (MenuItem)shell.FindName("themeMenu");
         void Theme(string value) => themes.Items.OfType<MenuItem>().Single(m => (string)m.Tag == value)
             .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

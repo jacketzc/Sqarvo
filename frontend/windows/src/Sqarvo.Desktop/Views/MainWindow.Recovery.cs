@@ -33,6 +33,7 @@ public partial class MainWindow
         browsers.Clear();
         registrations.Clear();
         active.Clear();
+        UpdateToolbar();
         profiles.Clear();
         nodes.Clear();
         connections.Items.Clear();

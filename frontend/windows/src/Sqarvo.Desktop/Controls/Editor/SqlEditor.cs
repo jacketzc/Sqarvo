@@ -51,6 +51,12 @@ public sealed partial class SqlEditor : ISqlEditor
     }
 
     public FrameworkElement View => editor;
+    internal bool HasText => editor.Document.TextLength != 0;
+    internal event EventHandler TextChanged
+    {
+        add => editor.TextChanged += value;
+        remove => editor.TextChanged -= value;
+    }
     public SqlEditorMode Mode { get; }
     public DocumentMode DocumentMode { get; private set; }
 

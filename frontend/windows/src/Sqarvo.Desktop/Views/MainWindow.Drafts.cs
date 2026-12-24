@@ -28,6 +28,33 @@ public partial class MainWindow
         internal bool Dirty => buffer.Position.Version != 0 && buffer.Capture().Raw.Length != 0;
     }
 
+    public static RoutedUICommand NewQuery { get; } = new();
+
+    private ContextMenu BuildTabList()
+    {
+        var menu = new ContextMenu();
+        foreach (TabItem tab in tabs.Items)
+        {
+            var entry = new MenuItem { Header = AutomationProperties.GetName(tab), IsChecked = tab.IsSelected };
+            entry.Click += (_, _) =>
+            {
+                if (!tabs.Items.Contains(tab)) return;
+                tabs.SelectedItem = tab;
+                tab.Focus();
+            };
+            menu.Items.Add(entry);
+        }
+        return menu;
+    }
+
+    private void ShowTabList(object sender, RoutedEventArgs e)
+    {
+        var menu = BuildTabList();
+        menu.PlacementTarget = (Button)sender;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
     private void SetupDrafts()
     {
         pages.Online(Guid.NewGuid());
@@ -36,6 +63,8 @@ public partial class MainWindow
         {
             if (e.OriginalSource != tabs || tabs.SelectedItem is not TabItem { Tag: WorkspaceTab page }) return;
             pages.Activate(page);
+            ((TabItem)tabs.SelectedItem).BringIntoView();
+            UpdateToolbar();
             if (selected != null && browsers.TryGetValue(selected, out var host))
                 host.Inspector.Select(page == pages.Objects ? host.Selection : null);
         };
@@ -44,10 +73,10 @@ public partial class MainWindow
             if (selected != null && browsers.TryGetValue(selected, out var host))
                 host.Inspector.SetVisible(Panes.InspectorVisible);
         };
-        var create = new RoutedUICommand();
+        var create = NewQuery;
         CommandBindings.Add(new CommandBinding(create, (_, _) => AddDraft(), (_, e) => e.CanExecute = !closing && !editing && !offline));
         InputBindings.Add(new KeyBinding(create, Key.T, ModifierKeys.Control));
-        var button = ActionButton("shell.toolbar.new_query", "shell.toolbar_new_query", "action.new_query");
+        var button = ToolbarAction("new_query", "action.new_query");
         button.Command = create;
         Commands.Items.Add(button);
         var menu = new MenuItem { Command = create, InputGestureText = "Ctrl+T" };
@@ -59,6 +88,7 @@ public partial class MainWindow
         {
             foreach (var node in nodes.Values) node.IsSelected = false;
             pages.Navigation = null;
+            UpdateToolbar();
         };
         ViewMenu.Items.Insert(0, clear);
         var close = new RoutedUICommand();
@@ -92,8 +122,13 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(tab, $"query.{page.QueryNumber}");
         var header = new StackPanel { Orientation = Orientation.Horizontal };
         var title = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var icon = new ContentControl { Focusable = false };
+        icon.SetResourceReference(ContentProperty, "tab.query");
+        icon.SetResourceReference(MarginProperty, "gap_sm_end");
+        header.Children.Add(icon);
         header.Children.Add(title);
         var close = ActionButton("tabs.tab_close", "tabs.tab_close", "action.close_tab");
+        close.SetResourceReference(MarginProperty, "gap_xs_horizontal");
         header.Children.Add(close);
         tab.Header = header;
         var content = new DockPanel();
@@ -107,8 +142,14 @@ public partial class MainWindow
         DockPanel.SetDock(bar, Dock.Top);
         content.Children.Add(bar);
         var editor = new SqlEditor(SqlEditorMode.Query, Text("tabs.query_editor_a11y"));
-        editor.View.SetResourceReference(Control.BackgroundProperty, "display.background");
-        editor.View.SetResourceReference(Control.ForegroundProperty, "display.foreground");
+        editor.TextChanged += (_, _) =>
+        {
+            bool dirty = editor.HasText;
+            icon.SetResourceReference(ContentProperty, dirty ? "tab.unsaved" : "tab.query");
+            icon.SetResourceReference(ForegroundProperty, dirty ? "display.dirty" : "display.foreground");
+            if (dirty) tab.SetResourceReference(AutomationProperties.ItemStatusProperty, "tabs.tab_unsaved");
+            else tab.ClearValue(AutomationProperties.ItemStatusProperty);
+        };
         content.Children.Add(editor.View);
         tab.Content = content;
         var draft = new Draft(page, editor, tab, status, choose, title);
@@ -203,7 +244,11 @@ public partial class MainWindow
             else pages.ConnectionFailed(lease);
             draft.Status.Text = Text("shell.title_connect_failed") + " · " + code;
         }
-        finally { draft.Choose.IsEnabled = !closing && !offline && profiles.Count > 0; }
+        finally
+        {
+            draft.Choose.IsEnabled = !closing && !offline && profiles.Count > 0;
+            UpdateToolbar();
+        }
     }
 
     private async Task ReleaseAsync(Draft draft, SessionLease lease)
