@@ -9,6 +9,46 @@
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
     <UserControl.Resources>
         <inspection:ColumnTypeLabel x:Key="ColumnTypeLabel"/>
+        <inspection:KeyVisibility x:Key="KeyVisibility"/>
+        <Style x:Key="ReadStatus" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
+            <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+        </Style>
+        <Style x:Key="ReadAction" TargetType="Button">
+            <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
+            <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center"/>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- The outer scroll viewer reaches every group. Each list has its own finite viewport. -->
+        <Style x:Key="Names" TargetType="ListBox">
+            <Setter Property="MaxHeight" Value="{Binding ActualHeight, ElementName=Overview}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
+            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ItemTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"
+                            AutomationProperties.Name="{Binding}"/>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="Chevron" TargetType="ContentControl">
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
@@ -51,6 +91,7 @@
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="AutomationProperties.ItemStatus" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Expander">
@@ -178,70 +219,153 @@
                 <Expander x:Name="CatalogOverview" AutomationProperties.AutomationId="inspector.catalog"
                           Visibility="Collapsed" Header="{DynamicResource inspector.section_overview}"/>
             </ScrollViewer>
-            <DockPanel x:Name="Overview" Visibility="Collapsed" AutomationProperties.AutomationId="inspector.object.info">
-                <Expander x:Name="Fields" AutomationProperties.AutomationId="inspector.object.info.columns"
-                    IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
-                    <Grid>
-                        <TextBlock x:Name="EmptyFields" TextWrapping="Wrap" Visibility="Collapsed"
-                            Foreground="{DynamicResource display.secondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
-                        <ListBox x:Name="Rows" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
-                            Padding="0" FontWeight="{DynamicResource font_weight_ui_weight}"
-                            VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                            ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                            ScrollViewer.ScrollChanged="AlignFieldHeader"
-                            AutomationProperties.Name="{Binding Header, ElementName=Fields}">
-                            <ListBox.ItemContainerStyle>
-                                <Style TargetType="ListBoxItem">
-                                    <Setter Property="Template">
-                                        <Setter.Value>
-                                            <ControlTemplate TargetType="ListBoxItem">
-                                                <ContentPresenter HorizontalAlignment="Stretch"/>
-                                            </ControlTemplate>
-                                        </Setter.Value>
-                                    </Setter>
-                                </Style>
-                            </ListBox.ItemContainerStyle>
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Style="{StaticResource InspectorRow}"
-                                        Click="EnterColumn" AutomationProperties.AutomationId="inspector.object.info.columns.row"
-                                        ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.Name)}">
-                                        <AutomationProperties.Name>
-                                            <MultiBinding StringFormat="{}{0} · {1}">
-                                                <Binding Path="Name"/>
-                                                <Binding ElementName="FieldType" Path="Text"/>
-                                            </MultiBinding>
-                                        </AutomationProperties.Name>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition/>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"
-                                                       VerticalAlignment="Center"/>
-                                            <Border Grid.Column="1" Width="{DynamicResource gap_sm}"/>
-                                            <DockPanel Grid.Column="2">
-                                                <ContentControl DockPanel.Dock="Right" Style="{StaticResource Chevron}"/>
-                                                <TextBlock x:Name="FieldType" Tag="{DynamicResource data_page.type_fallback_unknown}"
-                                                    TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource display.secondary}"
-                                                    TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}">
-                                                    <TextBlock.Text>
-                                                        <MultiBinding Converter="{StaticResource ColumnTypeLabel}">
-                                                            <Binding Path="Type"/>
-                                                            <Binding RelativeSource="{RelativeSource Self}" Path="Tag"/>
-                                                        </MultiBinding>
-                                                    </TextBlock.Text>
-                                                </TextBlock>
-                                            </DockPanel>
-                                        </Grid>
-                                    </Button>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </Grid>
-                </Expander>
-            </DockPanel>
+            <ScrollViewer x:Name="Overview" Visibility="Collapsed" AutomationProperties.AutomationId="inspector.object.info"
+                VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                PreviewMouseWheel="ScrollOverview">
+                <StackPanel>
+                    <Expander x:Name="Basic" Header="{DynamicResource inspector.section_basic}"
+                        Visibility="Collapsed" IsExpanded="True"/>
+                    <Button x:Name="RetryColumns" Click="RetryFields" Style="{StaticResource ReadAction}"
+                        Visibility="Collapsed" Content="{DynamicResource objects_page.btn_retry}"
+                        AutomationProperties.HelpText="{Binding Header, ElementName=Fields}"
+                        AutomationProperties.AutomationId="inspector.object.info.columns.retry"/>
+                    <Expander x:Name="Fields" AutomationProperties.AutomationId="inspector.object.info.columns" Visibility="Collapsed"
+                        IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
+                        <Grid>
+                            <TextBlock x:Name="EmptyFields" TextWrapping="Wrap" Visibility="Collapsed"
+                                Foreground="{DynamicResource display.secondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
+                            <ListBox x:Name="Rows" MaxHeight="{Binding ActualHeight, ElementName=Overview}" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
+                                Padding="0" FontWeight="{DynamicResource font_weight_ui_weight}"
+                                VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                ScrollViewer.ScrollChanged="AlignFieldHeader"
+                                AutomationProperties.Name="{Binding Header, ElementName=Fields}">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <ContentPresenter HorizontalAlignment="Stretch"/>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button x:Name="FieldButton" Style="{StaticResource InspectorRow}"
+                                            Click="EnterColumn" AutomationProperties.AutomationId="inspector.object.info.columns.row"
+                                            ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.Name)}">
+                                            <AutomationProperties.Name>
+                                                <MultiBinding StringFormat="{}{0} · {1}">
+                                                    <Binding Path="Name"/>
+                                                    <Binding ElementName="FieldType" Path="Text"/>
+                                                </MultiBinding>
+                                            </AutomationProperties.Name>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition/>
+                                                </Grid.ColumnDefinitions>
+                                                <DockPanel HorizontalAlignment="Left">
+                                                    <ContentControl x:Name="KeyIcon" DockPanel.Dock="Right" Focusable="False"
+                                                        VerticalAlignment="Center" Foreground="{DynamicResource display.secondary}"
+                                                        Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
+                                                        Content="{DynamicResource inspector.primary_key}"
+                                                        ToolTip="{DynamicResource inspector.section_primary_key}"
+                                                        AutomationProperties.AutomationId="inspector.primary_key"
+                                                        AutomationProperties.Name="{DynamicResource inspector.section_primary_key}">
+                                                        <ContentControl.Visibility>
+                                                            <MultiBinding Converter="{StaticResource KeyVisibility}">
+                                                                <Binding Path="Name"/>
+                                                                <Binding Path="Tag" RelativeSource="{RelativeSource AncestorType=ListBox}"/>
+                                                            </MultiBinding>
+                                                        </ContentControl.Visibility>
+                                                    </ContentControl>
+                                                    <Border DockPanel.Dock="Right" Width="{DynamicResource gap_xs}"
+                                                            Visibility="{Binding Visibility, ElementName=KeyIcon}"/>
+                                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </DockPanel>
+                                                <Border Grid.Column="1" Width="{DynamicResource gap_sm}"/>
+                                                <DockPanel Grid.Column="2">
+                                                    <ContentControl DockPanel.Dock="Right" Style="{StaticResource Chevron}"/>
+                                                    <TextBlock x:Name="FieldType" Tag="{DynamicResource data_page.type_fallback_unknown}"
+                                                        TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource display.secondary}"
+                                                        TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}">
+                                                        <TextBlock.Text>
+                                                            <MultiBinding Converter="{StaticResource ColumnTypeLabel}">
+                                                                <Binding Path="Type"/>
+                                                                <Binding RelativeSource="{RelativeSource Self}" Path="Tag"/>
+                                                            </MultiBinding>
+                                                        </TextBlock.Text>
+                                                    </TextBlock>
+                                                </DockPanel>
+                                            </Grid>
+                                        </Button>
+                                        <DataTemplate.Triggers>
+                                            <Trigger SourceName="KeyIcon" Property="Visibility" Value="Visible">
+                                                <Setter TargetName="FieldButton" Property="AutomationProperties.HelpText"
+                                                    Value="{DynamicResource inspector.section_primary_key}"/>
+                                            </Trigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Expander>
+                    <Border x:Name="Divider" Height="{DynamicResource border_width_px_never_scaled}"
+                        Background="{DynamicResource display.border}" Visibility="Collapsed"/>
+                    <StackPanel x:Name="KeyFeedback" Visibility="Collapsed" AutomationProperties.AutomationId="inspector.object.info.status">
+                        <TextBlock Text="{DynamicResource inspector.section_primary_key}" Style="{StaticResource ReadStatus}"/>
+                        <TextBlock x:Name="KeyStatus" Style="{StaticResource ReadStatus}"/>
+                        <Button x:Name="RetryKey" Click="RetryPrimaryKey" Style="{StaticResource ReadAction}"
+                            Content="{DynamicResource objects_page.btn_retry}" Visibility="Collapsed"
+                            AutomationProperties.HelpText="{DynamicResource inspector.section_primary_key}"
+                            AutomationProperties.AutomationId="inspector.object.info.pk.retry"/>
+                    </StackPanel>
+                    <Expander x:Name="PrimaryKey" Visibility="Collapsed" Header="{DynamicResource inspector.section_primary_key}"
+                        AutomationProperties.AutomationId="inspector.object.info.pk">
+                        <Grid>
+                            <ListBox x:Name="KeyNames" Style="{StaticResource Names}"
+                                AutomationProperties.Name="{DynamicResource inspector.fact_pk_columns}"/>
+                            <TextBlock x:Name="EmptyKey" Style="{StaticResource ReadStatus}" Text="{DynamicResource inspector.pk_none}"/>
+                        </Grid>
+                    </Expander>
+                    <StackPanel AutomationProperties.AutomationId="inspector.object.info.children"
+                        AutomationProperties.Name="{DynamicResource inspector.section_children}">
+                        <StackPanel x:Name="ChildError" Visibility="Collapsed">
+                            <TextBlock Text="{DynamicResource inspector.section_children}" Style="{StaticResource ReadStatus}"/>
+                            <TextBlock x:Name="ChildFailure" Style="{StaticResource ReadStatus}"/>
+                        </StackPanel>
+                        <StackPanel x:Name="Paging" Visibility="Collapsed">
+                            <TextBlock x:Name="ChildStatus" Style="{StaticResource ReadStatus}"/>
+                            <Button x:Name="LoadChildren" Style="{StaticResource ReadAction}" Click="ReadChildren"
+                                Content="{DynamicResource inspector.load_more_children}"
+                                AutomationProperties.AutomationId="inspector.object.info.children.load_more"/>
+                            <Button x:Name="RetryChildren" Style="{StaticResource ReadAction}" Click="ReadChildren"
+                                Content="{DynamicResource inspector.retry_children}"
+                                AutomationProperties.AutomationId="inspector.object.info.children.retry"/>
+                        </StackPanel>
+                        <Expander x:Name="Indexes" Visibility="Collapsed" Header="{DynamicResource inspector.section_indexes}"
+                            Expanded="ToggleChildren" Collapsed="ToggleChildren">
+                            <Grid>
+                                <ListBox x:Name="IndexNames" Style="{StaticResource Names}"
+                                    AutomationProperties.Name="{DynamicResource inspector.section_indexes}"/>
+                                <TextBlock x:Name="EmptyIndexes" Style="{StaticResource ReadStatus}" Text="{DynamicResource inspector.value_no_indexes}"/>
+                            </Grid>
+                        </Expander>
+                        <Expander x:Name="TriggerGroup" Visibility="Collapsed" Header="{DynamicResource inspector.section_triggers}"
+                            Expanded="ToggleChildren" Collapsed="ToggleChildren">
+                            <Grid>
+                                <ListBox x:Name="TriggerNames" Style="{StaticResource Names}"
+                                    AutomationProperties.Name="{DynamicResource inspector.section_triggers}"/>
+                                <TextBlock x:Name="EmptyTriggers" Style="{StaticResource ReadStatus}" Text="{DynamicResource inspector.value_no_triggers}"/>
+                            </Grid>
+                        </Expander>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
             <DockPanel x:Name="ColumnDetail" Visibility="Collapsed">
                 <Button x:Name="Back" DockPanel.Dock="Top" HorizontalAlignment="Left" Style="{StaticResource InspectorRow}"
                     AutomationProperties.Name="{DynamicResource inspector.back_to_object_info}"

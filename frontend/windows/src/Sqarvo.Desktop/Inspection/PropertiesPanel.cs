@@ -94,7 +94,7 @@ internal sealed class PropertiesPanel : Grid
         return panel;
     }
 
-    internal static StackPanel Column(MetadataColumn column)
+    internal static StackPanel Column(MetadataColumn column, out Action<int?> updateKey)
     {
         var stack = new StackPanel();
         void Section(string key, PropertiesPanel body, bool expanded = false)
@@ -128,6 +128,17 @@ internal sealed class PropertiesPanel : Grid
                 MetadataDefault.Expression => "inspector.column_default_expr_missing",
                 _ => "inspector.column_default_unknown"
             }, true);
+        // Key metadata may arrive while a fact is selected. Update just this optional row.
+        int start = constraints.Children.Count;
+        var position = new TextBox();
+        constraints.AddRow("inspector.column_pk_position", position);
+        updateKey = value =>
+        {
+            string text = value?.ToString() ?? "";
+            if (position.Text != text) position.Text = text;
+            for (int i = start; i < constraints.Children.Count; i++)
+                constraints.Children[i].Visibility = value.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        };
         Section("inspector.section_constraints", constraints);
         return stack;
     }

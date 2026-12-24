@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
 using Sqarvo.Infrastructure.Sql;
 using Sqarvo.Infrastructure.Metadata;
 
@@ -23,24 +26,68 @@ internal sealed record DefinitionSnapshot(MetadataDdl Source, string? Formatted)
 /// <summary>One browsing session. All transitions run on the caller's UI context.</summary>
 internal sealed class InspectionSession(MetadataReader reader, string driver) : IDisposable
 {
+    // Match the browser's object budget and also bound sparse pages and retained text.
+    private const int MaxChildren = 10_000, MaxPages = 1_000, MaxTokenLength = 4096, MaxCharacters = 4_000_000;
     private MetadataObject? current;
     private bool currentDdl;
     private bool visible;
     private bool disposed;
+    private bool lost;
     private CancellationTokenSource? active;
+    private readonly HashSet<string> cursors = new(StringComparer.Ordinal);
+    // All nodes belong to the same validated parent. Do not retain repeated namespace strings.
+    private readonly HashSet<(MetadataKind Kind, string Name)> seen = [];
+    private string next = "";
+    private ulong? expectedChildren;
+    private int characters;
+    private bool restart;
+
+    internal sealed class ReadState
+    {
+        internal bool Loading { get; private set; }
+        internal string? Status { get; private set; }
+        internal string? Code { get; private set; }
+        internal bool Unsupported => Status is "data_page.err_kind_unsupported_head" or "data_page.err_unsupported_head";
+        internal bool CanRetry => !Loading && !Unsupported && Status != null;
+
+        internal void Begin(string status)
+        {
+            Loading = true;
+            Status = status;
+            Code = null;
+        }
+
+        internal void Finish(string? status = null, string? code = null)
+        {
+            Loading = false;
+            Status = status;
+            Code = code;
+        }
+    }
 
     internal MetadataObject? Target { get; private set; }
     internal bool Preview { get; private set; }
     internal bool CanRestore => Preview && current != null;
     internal bool Ddl { get; private set; }
-    internal bool IsCatalog => Target is { Kind: MetadataKind.Catalog or MetadataKind.Schema } scope &&
+    internal bool IsCatalog => !lost && Target is { Kind: MetadataKind.Catalog or MetadataKind.Schema } scope &&
         scope.SessionId == reader.CatalogRoot.SessionId;
     internal bool HasColumns => Target?.Kind is MetadataKind.Table or MetadataKind.View or MetadataKind.MaterializedView;
-    internal bool CanRead => HasColumns || Ddl;
+    internal bool CanRead => !lost && Target?.SessionId == reader.CatalogRoot.SessionId && (HasColumns || Ddl);
+    internal bool ShowingInfo => active != null && !Ddl;
     internal MetadataColumns? Columns { get; private set; }
     internal DefinitionSnapshot? Definition { get; private set; }
-    internal string? Status { get; private set; }
-    internal string? ErrorCode { get; private set; }
+    internal ReadState Page { get; } = new();
+    internal ReadState Key { get; } = new();
+    internal ReadState Children { get; } = new();
+    internal string? Status => Page.Status;
+    internal string? ErrorCode => Page.Code;
+    internal Dictionary<string, int>? Positions { get; private set; }
+    internal string[]? KeyNames { get; private set; }
+    internal ObservableCollection<string> Indexes { get; } = [];
+    internal ObservableCollection<string> Triggers { get; } = [];
+    internal bool ChildrenRead { get; private set; }
+    internal bool Complete { get; private set; }
+    internal bool HasMore => next.Length != 0 && (Children.Loading || Children.Status == null);
     internal event Action? Changed;
     internal event Action? SessionLost;
 
@@ -73,85 +120,229 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
 
     internal Task SetPageAsync(bool ddl)
     {
-        if (disposed || !HasColumns || Ddl == ddl) return Task.CompletedTask;
+        if (disposed || !HasColumns || Ddl == ddl || lost) return Task.CompletedTask;
         Ddl = ddl;
         if (!Preview) currentDdl = ddl;
         return RefreshAsync();
     }
 
-    internal async Task RefreshAsync()
+    private void ClearChildren()
     {
-        if (disposed) return;
+        if (Indexes.Count != 0) Indexes.Clear();
+        if (Triggers.Count != 0) Triggers.Clear();
+        seen.Clear();
+        cursors.Clear();
+        characters = 0;
+        next = "";
+        expectedChildren = null;
+        ChildrenRead = Complete = restart = false;
+    }
+
+    private void Reset()
+    {
         var previous = active;
         active = null;
         previous?.Cancel();
+        previous?.Dispose();
         Columns = null;
         Definition = null;
-        Status = ErrorCode = null;
-        if (!visible || Target is not { } target || !CanRead || target.SessionId != reader.CatalogRoot.SessionId)
+        Positions = null;
+        KeyNames = null;
+        Page.Finish();
+        Key.Finish();
+        Children.Finish();
+        ClearChildren();
+    }
+
+    internal Task RefreshAsync()
+    {
+        if (disposed) return Task.CompletedTask;
+        var previous = Columns;
+        Reset();
+        if (!visible || Target is not { } target || !CanRead)
         {
             if (visible && Target != null)
-                Status = Target.SessionId != reader.CatalogRoot.SessionId ? "inspector.state_no_session_head" :
-                    Target.Kind == MetadataKind.Column ? "inspector.state_column_needs_table_head" : null;
+            {
+                if (lost) Page.Finish("data_page.err_session_lost_head", "session.not_found");
+                else if (Target.SessionId != reader.CatalogRoot.SessionId) Page.Finish("inspector.state_no_session_head");
+                else if (Target.Kind == MetadataKind.Column) Page.Finish("inspector.state_column_needs_table_head");
+            }
             Changed?.Invoke();
-            return;
+            return Task.CompletedTask;
         }
 
-        // Object equality alone cannot reject an old A after A -> B -> A or refresh.
-        using var operation = active = new CancellationTokenSource();
-        var token = operation.Token;
-        var ddl = Ddl;
-        Status = ddl ? "data_page.ddl_loading_title" : "inspector.info_loading";
+        // Each generation owns all reads, including user-requested continuations and retries.
+        active = new();
+        var token = active.Token;
+        if (Ddl)
+        {
+            Page.Begin("data_page.ddl_loading_title");
+            Changed?.Invoke();
+            return ReadAsync(Page, token, async () =>
+            {
+                var source = await reader.GetDdlAsync(target, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return string.IsNullOrWhiteSpace(source.Raw) ? null : DefinitionSnapshot.Create(source, driver);
+            }, snapshot =>
+            {
+                Definition = snapshot;
+                if (snapshot == null) Page.Finish("data_page.ddl_empty_title");
+            });
+        }
+        Page.Begin("inspector.info_loading");
+        bool table = target.Kind == MetadataKind.Table;
+        if (table)
+        {
+            Key.Begin("inspector.info_loading");
+            Children.Begin("inspector.loading_children");
+        }
         Changed?.Invoke();
-        MetadataColumns? columns = null;
-        DefinitionSnapshot? definition = null;
-        string? status = null;
-        string? errorCode = null;
+        var columns = ReadColumns(target, token, previous?.Target == target ? previous : null);
+        return table ? Task.WhenAll(columns, ReadKey(target, token), ReadChildren(target, token)) : columns;
+    }
+
+    internal Task RetryColumnsAsync()
+    {
+        if (!ShowingInfo || !Page.CanRetry) return Task.CompletedTask;
+        Page.Begin("inspector.info_loading");
+        var task = ReadColumns(Target!, active!.Token);
+        Changed?.Invoke();
+        return task;
+    }
+
+    internal Task RetryKeyAsync()
+    {
+        if (!ShowingInfo || !Key.CanRetry) return Task.CompletedTask;
+        Key.Begin("inspector.info_loading");
+        var task = ReadKey(Target!, active!.Token);
+        Changed?.Invoke();
+        return task;
+    }
+
+    internal Task ContinueChildrenAsync(bool retry)
+    {
+        if (!ShowingInfo || Children.Loading || !(retry ? Children.CanRetry : HasMore)) return Task.CompletedTask;
+        Children.Begin("inspector.loading_children");
+        var task = ReadChildren(Target!, active!.Token);
+        Changed?.Invoke();
+        return task;
+    }
+
+    private Task ReadColumns(MetadataObject target, CancellationToken token, MetadataColumns? previous = null) =>
+        ReadAsync(Page, token, async () =>
+        {
+            var result = await reader.GetColumnsAsync(target, token).ConfigureAwait(false);
+            // Preserve row identity on an unchanged refresh. Compare off the dispatcher.
+            return previous != null && previous.Columns.SequenceEqual(result.Columns) ? previous : result;
+        }, result => Columns = result);
+
+    private Task ReadKey(MetadataObject target, CancellationToken token) =>
+        ReadAsync(Key, token, async () =>
+        {
+            var names = await reader.GetPrimaryKeyAsync(target, token).ConfigureAwait(false);
+            var positions = new Dictionary<string, int>(names.Length, StringComparer.Ordinal);
+            var labels = new string[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                positions.Add(names[i], i + 1);
+                labels[i] = $"{names[i]}（{i + 1}）";
+            }
+            return (positions, labels);
+        }, result => (Positions, KeyNames) = result);
+
+    private Task ReadChildren(MetadataObject target, CancellationToken token)
+    {
+        string cursor = restart ? "" : next;
+        var query = new NodeQuery(target, PageToken: cursor, Kinds: [MetadataKind.Index, MetadataKind.Trigger]);
+        return ReadAsync(Children, token, () => reader.ListNodesAsync(query, token),
+            page => Append(page, cursor.Length == 0));
+    }
+
+    private void Append(MetadataPage page, bool first)
+    {
+        // Validate the entire page before touching either group. A failed restart retains old rows.
+        string after = page.NextPageToken;
+        if (page.Parent != Target || page.SessionId != reader.CatalogRoot.SessionId ||
+            (after.Length != 0 && (after.Length > MaxTokenLength || string.IsNullOrWhiteSpace(after) ||
+                after.Contains('\0') || (!first && cursors.Contains(after)))))
+            throw new InvalidDataException();
+        var unique = new HashSet<(MetadataKind, string)>();
+        foreach (var node in page.Nodes)
+        {
+            var identity = (node.Reference.Kind, node.Reference.Name);
+            if ((!first && seen.Contains(identity)) || !unique.Add(identity))
+                throw new InvalidDataException();
+        }
+
+        var total = first ? page.TotalSize : expectedChildren ?? page.TotalSize;
+        ulong received = (ulong)((first ? 0 : seen.Count) + page.Nodes.Length);
+        if (total is ulong expected && (received > expected ||
+            (page.TotalSize.HasValue && expected != page.TotalSize) ||
+            (after.Length == 0 && !page.Truncated && received != expected)))
+            throw new InvalidDataException();
+
+        if (first) ClearChildren();
+        expectedChildren = total;
+        ChildrenRead = true;
+        foreach (var node in page.Nodes)
+        {
+            string name = string.IsNullOrWhiteSpace(node.DisplayName) ? node.Reference.Name : node.DisplayName;
+            characters += name.Length + node.Reference.Name.Length;
+            if (seen.Count == MaxChildren || characters > MaxCharacters)
+            {
+                next = "";
+                return;
+            }
+            seen.Add((node.Reference.Kind, node.Reference.Name));
+            (node.Reference.Kind == MetadataKind.Index ? Indexes : Triggers).Add(name);
+        }
+        Complete = after.Length == 0 && !page.Truncated;
+        next = seen.Count >= MaxChildren || cursors.Count >= MaxPages - 1 ? "" : after;
+        if (next.Length != 0) cursors.Add(next);
+    }
+
+    private async Task ReadAsync<T>(ReadState state, CancellationToken token, Func<Task<T>> read, Action<T> apply)
+    {
         try
         {
-            if (ddl)
-            {
-                definition = await Task.Run(async () =>
-                {
-                    var source = await reader.GetDdlAsync(target, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-                    return string.IsNullOrWhiteSpace(source.Raw) ? null : DefinitionSnapshot.Create(source, driver);
-                }, token);
-                if (definition == null) status = "data_page.ddl_empty_title";
-            }
-            else
-            {
-                columns = await Task.Run(() => reader.GetColumnsAsync(target, token), token);
-            }
+            var result = await Task.Run(read, token);
+            if (token.IsCancellationRequested) return;
+            state.Finish();
+            apply(result);
         }
-        catch (OperationCanceledException) { status = "tabs.results_ph_cancelled_title"; }
-        catch (MetadataException e)
+        catch (MetadataException e) when (e.Code == "session.not_found")
         {
-            // MetadataReader exposes only allowlisted codes or the transport status.
-            errorCode = e.Code;
-            // The session belongs to the browser, even when the inspected row has changed.
-            if (!disposed && e.Code == "session.not_found") SessionLost?.Invoke();
-            status = e.Code switch
-            {
-                "session.not_found" => "data_page.err_session_lost_head",
-                "metadata.object_not_found" => "data_page.err_not_found_head",
-                "metadata.permission_denied" => "data_page.err_permission_denied_head",
-                "metadata.object_kind_unsupported" => "data_page.err_kind_unsupported_head",
-                "metadata.filter_invalid" => "data_page.err_filter_invalid_head",
-                "capability.unsupported" => "data_page.err_unsupported_head",
-                _ when e.Status == "Unavailable" => "data_page.err_unavailable_head",
-                _ when e.Status == "PermissionDenied" => "data_page.err_permission_denied_head",
-                _ => "data_page.err_other_head"
-            };
+            // The physical session belongs to the browser, even if a different object is selected.
+            if (disposed || lost) return;
+            lost = true;
+            Reset();
+            Page.Finish("data_page.err_session_lost_head", e.Code);
+            SessionLost?.Invoke();
         }
-        catch (Exception) { status = "data_page.err_other_head"; }
-
-        if (active != operation || disposed || Target != target || ddl != Ddl) return;
-        active = null;
-        Columns = columns;
-        Definition = definition;
-        Status = status;
-        ErrorCode = errorCode;
+        catch (Exception error)
+        {
+            if (token.IsCancellationRequested) return;
+            var rpc = error as MetadataException;
+            if (state == Children)
+            {
+                // The reader exposes snapshot/token failures as transport statuses or config.invalid.
+                restart |= error is InvalidDataException || rpc?.Code is "config.invalid" or "metadata.filter_invalid" ||
+                    rpc?.Status is "InvalidArgument" or "FailedPrecondition" or "Aborted" or "OutOfRange";
+            }
+            state.Finish(error switch
+            {
+                OperationCanceledException => "tabs.results_ph_cancelled_title",
+                MetadataException { Code: "metadata.object_not_found" } => "data_page.err_not_found_head",
+                MetadataException { Code: "metadata.permission_denied" } => "data_page.err_permission_denied_head",
+                MetadataException { Code: "metadata.object_kind_unsupported" } => "data_page.err_kind_unsupported_head",
+                MetadataException { Code: "metadata.filter_invalid" } => "data_page.err_filter_invalid_head",
+                MetadataException { Code: "capability.unsupported" } or
+                    MetadataException { Status: "Unimplemented" } => "data_page.err_unsupported_head",
+                MetadataException { Status: "Unavailable" } => "data_page.err_unavailable_head",
+                MetadataException { Status: "PermissionDenied" } => "data_page.err_permission_denied_head",
+                _ => "data_page.err_other_head"
+            }, rpc?.Code);
+        }
         Changed?.Invoke();
     }
 
@@ -160,12 +351,8 @@ internal sealed class InspectionSession(MetadataReader reader, string driver) : 
         disposed = true;
         Changed = null;
         SessionLost = null;
-        active?.Cancel();
-        active = null;
+        Reset();
         current = Target = null;
         Ddl = Preview = false;
-        Status = ErrorCode = null;
-        Columns = null;
-        Definition = null;
     }
 }

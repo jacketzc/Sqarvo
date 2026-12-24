@@ -30,6 +30,9 @@ internal sealed class Host : CallInvoker
     private readonly TaskCompletionSource<object> late = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int calls;
+    private int keyCalls, childCalls;
+    private Func<GetPrimaryKeyRequest, Task<GetPrimaryKeyResponse>>? keyRead;
+    private Func<ListNodesRequest, Task<ListNodesResponse>>? childRead;
     private CancellationToken delayedToken;
 
     [STAThread]
@@ -102,6 +105,7 @@ internal sealed class Host : CallInvoker
                 await (Task)session.GetType().GetMethod("SetVisibleAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(session, [true])!;
                 await InspectorActions(view, display, session, limit.Token);
+                await new Host().CheckStructure(display, limit.Token);
                 var operations = (FrameworkElement)browser.Objects.FindName("Operations");
                 Require(operations is { Visibility: Visibility.Collapsed }, "hide unused Objects actions");
                 await browser.LoadAsync(limit.Token);
@@ -228,7 +232,7 @@ internal sealed class Host : CallInvoker
             Descendants<TextBox>(detail).Contains(nameBox), "pending refresh keeps the field detail active");
         InspectionGate = null;
         gate.SetResult();
-        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        while (rows.Items.Count != 2 || fields.Tag is not "2") await Task.Delay(5, token);
         Require(ReferenceEquals(identity, Find(view, "inspector.header")) && pages.Visibility == Visibility.Collapsed &&
             Descendants<TextBox>(detail).Contains(nameBox) && nameBox.SelectedText == "id" && calls == before + 1,
             "unchanged field refresh preserves identity and selected text");
@@ -242,7 +246,7 @@ internal sealed class Host : CallInvoker
         display.SetLanguage("en");
         identity = Find(view, "inspector.header");
         refresh.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        while (rows.Items.Count != 2) await Task.Delay(5, token);
+        while (rows.Items.Count != 2 || fields.Tag is not "2") await Task.Delay(5, token);
         Require(calls == before + 1 && Header("connection") == "Fixture_alias" &&
             ReferenceEquals(identity, Find(view, "inspector.header")), "refresh exactly once without replacing identity");
         var longName = new string('t', 200);
@@ -566,6 +570,314 @@ internal sealed class Host : CallInvoker
         Console.WriteLine("PASS inspector fields: virtualization, failed refresh, removal and valid detail without stale status en/zh/en");
     }
 
+    private static GetPrimaryKeyResponse Key(string table)
+    {
+        var key = new GetPrimaryKeyResponse();
+        if (table == "team_roles")
+        {
+            key.Columns.Add(new PrimaryKeyColumn { Name = "team_id", Position = 2 });
+            key.Columns.Add(new PrimaryKeyColumn { Name = "role_id", Position = 1 });
+        }
+        else if (table is "parcel_rules" or "t_first" or "case")
+            key.Columns.Add(new PrimaryKeyColumn { Name = table == "case" ? "ID" : "id", Position = 1 });
+        return key;
+    }
+
+    private static ListNodesResponse Page(ListNodesRequest request, string next, params string[] names)
+    {
+        var page = new ListNodesResponse { Page = new() { NextPageToken = next } };
+        foreach (var name in names)
+        {
+            var item = request.Parent.Clone();
+            item.Kind = name.StartsWith("tr_", StringComparison.Ordinal) ? ObjectKind.Trigger : ObjectKind.Index;
+            item.Name = name;
+            page.Nodes.Add(new ObjectNode { Reference = item, DisplayName = name });
+        }
+        return page;
+    }
+
+    // inspector.object.info, inspector.object.info.columns.row, inspector.object.info.pk,
+    // inspector.object.info.children, inspector.object.info.children.load_more,
+    // inspector.object.info.children.retry, inspector.object.info.status, inspector.field.
+    private async Task CheckStructure(DisplayService display, CancellationToken token)
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader), flags, null, [this, Table.SessionId], null)!;
+        using var view = new InspectorView(reader, "unknown");
+        var session = typeof(InspectorView).GetField("session", flags)!.GetValue(view)!;
+        Task Run(string name, params object[] args) =>
+            ((Task)session.GetType().GetMethod(name, flags)!.Invoke(session, args)!).WaitAsync(token);
+        Task Select(string name, MetadataKind kind = MetadataKind.Table) =>
+            Run("SelectAsync", Table with { Name = name, Kind = kind }, false);
+        async Task Until(Func<bool> condition)
+        {
+            while (!condition()) await Task.Delay(5, token);
+        }
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        T Part<T>(string name) where T : FrameworkElement =>
+            view.FindName(name) as T ?? throw new InvalidOperationException("missing inspector " + name);
+        var fields = Part<Expander>("Fields");
+        var rows = Part<ListBox>("Rows");
+        var pk = Part<Expander>("PrimaryKey");
+        var indexes = Part<Expander>("Indexes");
+        var triggers = Part<Expander>("TriggerGroup");
+        var basic = Part<Expander>("Basic");
+        var divider = Part<FrameworkElement>("Divider");
+        var next = Part<Button>("LoadChildren");
+        var retry = Part<Button>("RetryChildren");
+        var paging = Part<FrameworkElement>("Paging");
+        var keys = Part<ListBox>("KeyNames");
+        var ix = Part<ListBox>("IndexNames");
+        var tr = Part<ListBox>("TriggerNames");
+        static bool Visible(FrameworkElement part) => part.Visibility == Visibility.Visible;
+        void UnknownCounts() => Require(indexes.Tag == null && triggers.Tag == null &&
+            !Visible(Part<TextBlock>("EmptyIndexes")) && !Visible(Part<TextBlock>("EmptyTriggers")),
+            "partial child pages never imply totals or empty results");
+        var size = (Size)view.FindResource("layout_reference_window");
+        async Task Layout()
+        {
+            view.Measure(size);
+            view.Arrange(new Rect(size));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+        static T? Visual<T>(DependencyObject parent, string id) where T : FrameworkElement
+        {
+            if (parent is T match && AutomationProperties.GetAutomationId(match) == id) return match;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (Visual<T>(VisualTreeHelper.GetChild(parent, i), id) is { } item) return item;
+            return null;
+        }
+        Button First() => Visual<Button>(rows, "inspector.object.info.columns.row")!;
+        ContentControl Icon() => Visual<ContentControl>(First(), "inspector.primary_key")!;
+        var parcel = Table with { Name = "parcel_rules" };
+        Func<MetadataObject, string?> comment = target => target == parcel ? "fixture note" :
+            target.Kind == MetadataKind.View ? "view note" : "  ";
+        typeof(InspectorView).GetProperty("ResolveComment", flags)!.SetValue(view, comment);
+        await Run("SetVisibleAsync", true);
+        await Select("parcel_rules");
+        await Layout();
+        Require(calls == 1 && keyCalls == 1 && childCalls == 1 && fields.Tag is "11" && pk.Tag is "1" &&
+            indexes.Tag is "2" && triggers.Tag is "0" && !pk.IsExpanded && !indexes.IsExpanded &&
+            !triggers.IsExpanded && Visible(divider) && basic.IsExpanded && Visible(basic) &&
+            Descendants<TextBox>(basic).Single().Text == "fixture note", "parcel_rules 11/1/2/0 and local comment");
+        Require(Visible(Icon()) && Icon().Content != null &&
+            AutomationProperties.GetName(Icon()) == display.Text("inspector.section_primary_key") &&
+            AutomationProperties.GetHelpText(First()) == display.Text("inspector.section_primary_key") &&
+            AutomationProperties.GetName(First()) == "id · INTEGER", "accessible confirmed field key");
+        var original = First();
+        await Run("RefreshAsync");
+        await Layout();
+        Require(ReferenceEquals(original, First()) && Visible(Icon()) && (calls, keyCalls, childCalls) == (2, 2, 2),
+            "explicit refresh of identical metadata preserves realized fields");
+        pk.IsExpanded = indexes.IsExpanded = triggers.IsExpanded = true;
+        await Layout();
+        Require(ix.Items.Cast<string>().SequenceEqual(new[] { "ux_parcel_code", "ix_parcel_region" }) &&
+            keys.ItemContainerGenerator.ContainerFromIndex(0) is ListBoxItem { DataContext: "id（1）" } &&
+            ix.ItemContainerGenerator.ContainerFromIndex(1) is ListBoxItem { DataContext: "ix_parcel_region" } &&
+            Visible(Part<TextBlock>("EmptyTriggers")) && !Visible(paging), "expanded keys, indexes and confirmed empty triggers");
+        await Select("no_key");
+        await Layout();
+        Require(!Visible(basic) && pk.Tag is "0" && !Visible(Icon()) && Visible(Part<TextBlock>("EmptyKey")) &&
+            !pk.IsExpanded && !indexes.IsExpanded && !triggers.IsExpanded, "id alone never implies a key");
+        await Select("case");
+        await Layout();
+        Require(pk.Tag is "1" && !Visible(Icon()), "case-sensitive exact field matching");
+        await Select("team_roles");
+        await Layout();
+        Require(pk.Tag is "2" && keys.Items.Cast<string>().SequenceEqual(new[] { "role_id（1）", "team_id（2）" }) &&
+            tr.Items.Cast<string>().Single() == "tr_role_insert", "position order independent of columns and wire order");
+        Click(First());
+        Require(Descendants<TextBox>(Part<ScrollViewer>("Detail")).Any(box =>
+            AutomationProperties.GetLabeledBy(box) is TextBlock label &&
+            label.Text == display.Text("inspector.column_pk_position") && box.Text == "2"), "field key position");
+        Click(Part<Button>("Back"));
+        var counts = (keyCalls, childCalls);
+        await Select("v_first", MetadataKind.View);
+        Require(fields.Tag is "2" && counts == (keyCalls, childCalls) && !Visible(pk) && !Visible(indexes) &&
+            !Visible(triggers) && !Visible(divider) && Descendants<TextBox>(basic).Single().Text == "view note",
+            "views use output columns and local comment only");
+
+        static RpcException Failure(string code, StatusCode status = StatusCode.Unavailable) =>
+            new(new Status(status, "fixture"), new Grpc.Core.Metadata { { "sqarvo-error-code", code } });
+        keyRead = _ => throw Failure("metadata.permission_denied");
+        await Select("parcel_rules");
+        await Layout();
+        var first = First();
+        var retryKey = Part<Button>("RetryKey");
+        Require(first != null && !Visible(Icon()) && pk.Tag == null && Visible(retryKey) && indexes.Tag is "2",
+            "key failure retains fields and children");
+        var pending = new TaskCompletionSource<GetPrimaryKeyResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        keyRead = _ => pending.Task;
+        var budget = (calls, keyCalls, childCalls);
+        Click(retryKey);
+        Click(retryKey);
+        await Until(() => keyCalls > budget.keyCalls);
+        pending.SetResult(Key("parcel_rules"));
+        await Until(() => pk.Tag is "1");
+        await Layout();
+        Require((calls, keyCalls, childCalls) == (budget.calls, budget.keyCalls + 1, budget.childCalls) &&
+            ReferenceEquals(first, First()) && Visible(Icon()), "late key updates the existing row after a local retry");
+        keyRead = null;
+        InspectionGate = Task.FromException(Failure("metadata.permission_denied"));
+        await Select("team_roles");
+        Require(fields.Tag == null && !Visible(divider) && pk.Tag is "2" && triggers.Tag is "1",
+            "structure survives a failed overview read");
+        InspectionGate = null;
+        budget = (calls, keyCalls, childCalls);
+        Click(Part<Button>("RetryColumns"));
+        await Until(() => fields.Tag is "3");
+        Require(Visible(divider) && (calls, keyCalls, childCalls) == (budget.calls + 1, budget.keyCalls, budget.childCalls),
+            "local column retry");
+        childRead = _ => throw Failure("metadata.permission_denied");
+        await Select("t_first");
+        UnknownCounts();
+        Require(fields.Tag is "2" && pk.Tag is "1" && Visible(Part<FrameworkElement>("ChildError")) &&
+            Part<TextBlock>("ChildFailure").Text.Contains(display.Text("data_page.err_permission_denied_head")) &&
+            !Visible(paging), "child failure reported even with both groups collapsed");
+        budget = (calls, keyCalls, childCalls);
+        childRead = null;
+        indexes.IsExpanded = true;
+        Require(Visible(paging) && Visible(retry), "first page retry available from indexes");
+        Click(retry);
+        await Until(() => indexes.Tag is "0");
+        Require((calls, keyCalls, childCalls) == (budget.calls, budget.keyCalls, budget.childCalls + 1) &&
+            !Visible(Part<FrameworkElement>("ChildError")), "local first page retry clears failure");
+        Console.WriteLine("PASS inspector structure: parcel_rules, no_key, exact match, team_roles, v_first, independent retries");
+
+        int attempts = 0;
+        childRead = request => Task.FromResult(request.Page.PageToken switch
+        {
+            "" => Page(request, "next", "ix_one"),
+            "next" when attempts++ == 0 => throw Failure("metadata.busy"),
+            "next" => Page(request, "", "tr_two", "ix_two"),
+            _ => throw new InvalidOperationException("wrong continuation")
+        });
+        await Select("paged");
+        UnknownCounts();
+        Require(!Visible(paging) && ix.Items.Count == 1, "no implicit continuation");
+        triggers.IsExpanded = true;
+        Require(Visible(paging) && Visible(next) &&
+            AutomationProperties.GetName(next) == display.Text("inspector.load_more_children"), "shared paging");
+        budget = (calls, keyCalls, childCalls);
+        Click(next);
+        Click(next);
+        await Until(() => Visible(retry));
+        UnknownCounts();
+        Require(ix.Items.Count == 1 && !Visible(next), "failed continuation retains prior page");
+        Click(retry);
+        await Until(() => triggers.Tag is "1");
+        Require(indexes.Tag is "2" && ix.Items.Count == 2 && !Visible(paging) &&
+            (calls, keyCalls, childCalls) == (budget.calls, budget.keyCalls, budget.childCalls + 2),
+            "continuation retried once without replaying completed reads");
+
+        childRead = request => Task.FromResult(request.Page.PageToken switch
+        {
+            "" => Page(request, "a", "ix_first"),
+            "a" => Page(request, "b", "tr_second"),
+            _ => Page(request, "a", "ix_bad")
+        });
+        await Select("cycle");
+        indexes.IsExpanded = true;
+        Click(next);
+        await Until(() => tr.Items.Count == 1);
+        Click(next);
+        await Until(() => Visible(retry));
+        UnknownCounts();
+        Require(ix.Items.Count == 1 && tr.Items.Count == 1, "cycle rejected before append");
+        childRead = request => Task.FromResult(request.Page.PageToken == "" ? Page(request, "", "ix_fresh") :
+            throw new InvalidOperationException("invalid cursor reused"));
+        Click(retry);
+        await Until(() => indexes.Tag is "1");
+        Require(ix.Items.Cast<string>().Single() == "ix_fresh" && triggers.Tag is "0", "atomic first page restart");
+        childRead = request =>
+        {
+            var page = Page(request, "");
+            page.Page.Truncated = true;
+            return Task.FromResult(page);
+        };
+        await Select("truncated");
+        triggers.IsExpanded = true;
+        UnknownCounts();
+        Require(Visible(paging) && !Visible(next) && !Visible(retry), "terminal truncation");
+        childRead = request =>
+        {
+            var page = Page(request, "");
+            page.Page.TotalSize = 4;
+            return Task.FromResult(page);
+        };
+        await Select("missing_page");
+        indexes.IsExpanded = true;
+        UnknownCounts();
+        Require(Visible(paging) && Visible(retry), "inconsistent terminal total cannot imply zero");
+        childRead = request => Task.FromResult(request.Page.PageToken == "" ? Page(request, "stale", "ix_old") :
+            throw Failure("config.invalid", StatusCode.InvalidArgument));
+        await Select("invalid_cursor");
+        indexes.IsExpanded = true;
+        Click(next);
+        await Until(() => Visible(retry));
+        UnknownCounts();
+        Require(ix.Items.Count == 1, "server rejected cursor retains prior results");
+        childRead = request => Task.FromResult(request.Page.PageToken == "" ? Page(request, "") :
+            throw new InvalidOperationException("expired token reused"));
+        Click(retry);
+        await Until(() => indexes.Tag is "0");
+        Require(Visible(Part<TextBlock>("EmptyIndexes")) && ix.Items.Count == 0, "restart with confirmed zero");
+        keyRead = _ => throw Failure("capability.unsupported", StatusCode.Unimplemented);
+        childRead = _ => throw Failure("capability.unsupported", StatusCode.Unimplemented);
+        await Select("unsupported");
+        Require(fields.Tag is "2" && pk.Tag == null && !Visible(pk) && !Visible(indexes) && !Visible(triggers) &&
+            !Visible(divider) && !Visible(retryKey), "unsupported structure cannot imply empty");
+        keyRead = null;
+        var gate = new TaskCompletionSource<ListNodesResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedPage = new TaskCompletionSource<ListNodesRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        childRead = request =>
+        {
+            startedPage.SetResult(request);
+            return gate.Task;
+        };
+        var slow = Select("slow_children");
+        var old = await startedPage.Task.WaitAsync(token);
+        await Run("SetVisibleAsync", false);
+        budget = (calls, keyCalls, childCalls);
+        await Select("parcel_rules");
+        childRead = null;
+        gate.SetResult(Page(old, "", "tr_old"));
+        await slow;
+        Require((calls, keyCalls, childCalls) == budget && tr.Items.Count == 0 && pk.Tag == null, "hidden pause and late child");
+        await Run("SetVisibleAsync", true);
+        Require(triggers.Tag is "0" && indexes.Tag is "2", "resume latest table");
+        var requested = new TaskCompletionSource<ObjectRef>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = new TaskCompletionSource<GetPrimaryKeyResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        keyRead = request =>
+        {
+            requested.SetResult(request.Object);
+            return delayed.Task;
+        };
+        var other = Other with { Name = "no_key", Schema = "nested" };
+        var abandoned = Run("SelectAsync", other, false);
+        Require(await requested.Task.WaitAsync(token) is
+            { SessionId: "fixture", Catalog: "temp", Schema: "nested", Name: "no_key", Kind: ObjectKind.Table },
+            "full key identity");
+        keyRead = null;
+        var interim = Select("team_roles");
+        var latest = Run("SelectAsync", other, false);
+        delayed.SetResult(Key("parcel_rules"));
+        await Task.WhenAll(abandoned, interim, latest);
+        await Layout();
+        Require(pk.Tag is "0" && !Visible(Icon()) && tr.Items.Count == 0 && !Visible(basic),
+            "late key after A-B-A cannot mark the current id");
+        childRead = _ => throw Failure("session.not_found", StatusCode.NotFound);
+        await Select("expired");
+        budget = (calls, keyCalls, childCalls);
+        await Run("RefreshAsync");
+        await Select("parcel_rules");
+        Require((calls, keyCalls, childCalls) == budget && rows.Items.Count == 0 && pk.Tag == null &&
+            tr.Items.Count == 0 && !Visible(basic) && !Visible(divider) &&
+            Part<TextBlock>("Status").Text.Contains(display.Text("data_page.err_session_lost_head")),
+            "session loss is terminal and clears all facts");
+        Console.WriteLine("PASS inspector children: shared pages, retry, cursor cycle, truncation, unsupported, late, hidden and lost");
+    }
+
     private async Task Check(MetadataReader reader)
     {
         using var model = new InspectionSession(reader, "sqlite");
@@ -647,11 +959,30 @@ internal sealed class Host : CallInvoker
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
         Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
     {
-        Interlocked.Increment(ref calls);
+        // Keep the original columns/DDL/browser budget separate from the two table RPCs.
+        if (request is GetPrimaryKeyRequest) Interlocked.Increment(ref keyCalls);
+        else if (request is ListNodesRequest { Parent.Kind: ObjectKind.Table }) Interlocked.Increment(ref childCalls);
+        else Interlocked.Increment(ref calls);
         async Task<TResponse> Reply()
         {
             object value;
-            if (SchemaFixture && request is ListNodesRequest nested)
+            if (request is GetPrimaryKeyRequest key)
+            {
+                value = keyRead != null ? await keyRead(key) : Key(key.Object.Name);
+            }
+            else if (request is ListNodesRequest { Parent.Kind: ObjectKind.Table } children)
+            {
+                Require(children.Filter.Kinds.SequenceEqual(new[] { ObjectKind.Index, ObjectKind.Trigger }) &&
+                    children.Filter.Name == null && children.Page.PageSize is > 0 and <= 500,
+                    "one shared index/trigger request");
+                value = childRead != null ? await childRead(children) : children.Parent.Name switch
+                {
+                    "parcel_rules" => Page(children, "", "ux_parcel_code", "ix_parcel_region"),
+                    "team_roles" => Page(children, "", "tr_role_insert"),
+                    _ => Page(children, "")
+                };
+            }
+            else if (SchemaFixture && request is ListNodesRequest nested)
             {
                 var reply = new ListNodesResponse { Page = new() };
                 var root = string.IsNullOrEmpty(nested.Parent?.Name);
@@ -708,6 +1039,20 @@ internal sealed class Host : CallInvoker
                     value = await late.Task;
                 }
                 else if (columns.Object.Name == "empty_fields") value = new GetColumnsResponse();
+                else if (columns.Object.Name is "parcel_rules" or "team_roles" or "no_key" or "v_first")
+                {
+                    string[] names = columns.Object.Name switch
+                    {
+                        "parcel_rules" => ["id", "rule_code", "rule_name", "category", "region", "enabled",
+                            "priority", "effective_start_date", "status", "created_at", "updated_at"],
+                        "team_roles" => ["team_id", "role_id", "label"],
+                        _ => ["id", "label"]
+                    };
+                    var reply = new GetColumnsResponse();
+                    foreach (var name in names)
+                        reply.Columns.Add(new ColumnMeta { Name = name, Type = new() { OriginalTypeName = "INTEGER" } });
+                    value = reply;
+                }
                 else if (columns.Object.Name == "many_fields")
                 {
                     var reply = new GetColumnsResponse();

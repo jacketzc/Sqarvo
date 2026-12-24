@@ -19,6 +19,11 @@ public sealed partial class InspectorView : UserControl, IDisposable
     private string? connectionName;
     private MetadataColumn? field;
     private DefinitionPane? pane;
+    private MetadataColumns? renderedColumns;
+    private bool fieldGone;
+    private Action<int?>? updateKey;
+
+    internal Func<MetadataObject, string?>? ResolveComment { get; set; }
 
     internal event Action SessionLost
     {
@@ -37,6 +42,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
         More.ContextMenu.PlacementTarget = More;
         // The border metric is shared by all three densities.
         Resources["inspector.stroke"] = new Thickness((double)FindResource("border_width_px_never_scaled"));
+        IndexNames.ItemsSource = session.Indexes;
+        TriggerNames.ItemsSource = session.Triggers;
         session.Changed += Render;
         Loaded += VisibilityChanged;
         Unloaded += VisibilityChanged;
@@ -122,7 +129,9 @@ public sealed partial class InspectorView : UserControl, IDisposable
             CatalogOverview.Content = null;
             CatalogOverview.IsExpanded = false;
             CatalogOverview.Visibility = Visibility.Collapsed;
-            Fields.IsExpanded = true;
+            Basic.IsExpanded = Fields.IsExpanded = true;
+            PrimaryKey.IsExpanded = Indexes.IsExpanded = TriggerGroup.IsExpanded = false;
+            Overview.ScrollToHome();
             Fields.SetResourceReference(HeaderedContentControl.HeaderProperty,
                 target?.Kind == MetadataKind.Table ? "inspector.section_columns" : "inspector.section_output_columns");
             SetField(null);
@@ -132,7 +141,8 @@ public sealed partial class InspectorView : UserControl, IDisposable
         Restore.Visibility = Show(session.CanRestore);
         More.Visibility = Show(session.CanRead);
         (session.Ddl ? Ddl : Info).IsChecked = true;
-        SetStatus(session.Status, session.ErrorCode);
+        if (session.Columns == null) fieldGone = false;
+        SetStatus(fieldGone ? "inspector.state_column_gone_head" : session.Status, session.ErrorCode);
 
         pane?.Dispose();
         pane = null;
@@ -146,21 +156,32 @@ public sealed partial class InspectorView : UserControl, IDisposable
             Definition.Content = pane;
         }
 
-        // An object reference has neither a comment nor a count of loaded data rows.
-        // Only a successful column read contributes an overview group and its count.
+        RenderStructure();
         var result = session.Columns;
-        Fields.Visibility = Show(result != null);
+        // Retain the viewport during an explicit refresh of the same object. EnterColumn
+        // still requires the current successful read before accepting a click.
+        bool pendingRefresh = session.ShowingInfo && session.Page.Loading && renderedColumns?.Target == target;
         Fields.Tag = result?.Columns.Length.ToString();
-        Rows.Visibility = Show(result is { Columns.IsEmpty: false });
-        if (result is { Columns.IsEmpty: true }) Fields.ClearValue(PaddingProperty);
-        EmptyFields.Visibility = Show(result is { Columns.IsEmpty: true });
-        Rows.ItemsSource = result?.Columns;
-        if (result != null && field != null)
+        if (!pendingRefresh && !ReferenceEquals(renderedColumns, result))
         {
-            var selected = result.Columns.FirstOrDefault(column => column.Name == field.Name);
-            SetField(selected);
-            if (selected == null) SetStatus("inspector.state_column_gone_head");
+            renderedColumns = result;
+            Fields.Visibility = Show(result != null);
+            Rows.Visibility = Show(result is { Columns.IsEmpty: false });
+            if (result is not { Columns.IsEmpty: false }) Fields.ClearValue(PaddingProperty);
+            EmptyFields.Visibility = Show(result is { Columns.IsEmpty: true });
+            Rows.ItemsSource = result?.Columns;
+            if (result != null && field != null)
+            {
+                var selected = result.Columns.FirstOrDefault(column => column.Name == field.Name);
+                SetField(selected);
+                if (selected == null)
+                {
+                    fieldGone = true;
+                    SetStatus("inspector.state_column_gone_head");
+                }
+            }
         }
+        UpdateFieldKey();
         ShowCurrentPage();
     }
 
@@ -200,6 +221,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             session.Columns is { } current && current.Columns.Any(item => ReferenceEquals(item, column)))
         {
             More.ContextMenu.IsOpen = false;
+            fieldGone = false;
             SetField(column);
             SetStatus(session.Status, session.ErrorCode);
             ShowCurrentPage();
@@ -213,13 +235,21 @@ public sealed partial class InspectorView : UserControl, IDisposable
         // A refresh of the same field must not replace selected text or take keyboard focus.
         if (field == column) return;
         field = column;
-        Detail.Content = column == null ? null : PropertiesPanel.Column(column);
+        updateKey = null;
+        Detail.Content = column == null ? null : PropertiesPanel.Column(column, out updateKey);
+        UpdateFieldKey();
+    }
+
+    private void UpdateFieldKey()
+    {
+        if (field != null)
+            updateKey?.Invoke(session.Positions?.TryGetValue(field.Name, out int position) == true ? position : null);
     }
 
     private void ShowCurrentPage()
     {
-        Pages.Visibility = Show(session.HasColumns && field == null);
-        Overview.Visibility = Show(session.HasColumns && !session.Ddl && field == null);
+        Pages.Visibility = Show(session.HasColumns && session.CanRead && field == null);
+        Overview.Visibility = Show(session.ShowingInfo && field == null);
         ColumnDetail.Visibility = Show(field != null);
     }
 
@@ -349,6 +379,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         Loaded -= VisibilityChanged;
         Unloaded -= VisibilityChanged;
         IsVisibleChanged -= OnVisibilityChanged;
+        ResolveComment = null;
         session.Dispose();
         Render();
         Visibility = Visibility.Collapsed;
