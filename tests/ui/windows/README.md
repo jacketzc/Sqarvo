@@ -20,8 +20,15 @@
 所需 ODBC 18 提示及 SQLite 空路径校验，再测试 SQLite 连接并取消，不保存档案。
 只可在未配置连接的授权测试账户执行。
 使用解决方案 x64 输出运行 `display/check.ps1`，验证无桌面的显示资源切换。
+在同一 Release x64 输出上运行以下无窗口用例，无需指定交互桌面。
+
+- `window.ps1 -Exe <Sqarvo.exe 的绝对路径> -HeadlessConnection` 使用合成档案检查字段、
+  凭据提示、窄窗按钮可达性、默认操作和组合输入事件，不启动应用或提交连接。
+- `browser/browser.ps1 -Headless` 检查种类、选择、折叠、清空、搜索期间刷新及迟到响应。
+
 运行 `inspection/check.ps1 -AnalysisDll <正式 ABI>`，会在 STA 中加载主窗口菜单、对象浏览与
 检查器，使用内存合成元数据验证反复切换主题、按下分类、快速往返和拒绝迟到响应。
+同时验证导航菜单、标签列表、草稿选区和撤销。合成输入不使用系统剪贴板。
 不显示窗口、不启动服务。真实窗口的主题菜单另由 `window.ps1 -Workspace` 验证。
 仅复验主题菜单、字段列表和 Tables/Views 快速切换时，运行 `inspection/check.ps1 -SwitchesOnly`。
 该子集使用合成元数据，只需 Release x64 Desktop 构建。DDL 格式化及 ABI 验证仍需完整用例。
