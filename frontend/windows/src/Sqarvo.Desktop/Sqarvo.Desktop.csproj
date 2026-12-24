@@ -3,12 +3,16 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <AssemblyName>Sqarvo</AssemblyName>
+    <ApplicationIcon>Assets/Sqarvo.ico</ApplicationIcon>
     <RootNamespace>Sqarvo.Desktop</RootNamespace>
     <UseWPF>true</UseWPF>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets/Sqarvo.ico" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Sqarvo.Core/Sqarvo.Core.csproj" />
     <ProjectReference Include="../Sqarvo.Infrastructure/Sqarvo.Infrastructure.csproj" />
