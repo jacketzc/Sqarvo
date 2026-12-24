@@ -66,14 +66,21 @@ public sealed partial class BrowserView : IDisposable
         this.reader = reader;
         driver = driverId.ToLowerInvariant();
         Navigation = BuildNavigation();
-        panel.Status.TextWrapping = TextWrapping.NoWrap;
-        panel.Status.TextTrimming = TextTrimming.CharacterEllipsis;
         panel.Rows.ItemsSource = visible;
         panel.Refresh.Click += async (_, _) => await ReadObjectsAsync();
         panel.More.Click += async (_, _) => await ReadObjectsAsync(more: true);
         panel.Retry.Click += async (_, _) => await ReadObjectsAsync(more: true);
         panel.Filter.TextChanged += (_, _) => { if (!projecting) Project(); };
         panel.Rows.SelectionChanged += (_, _) => { if (!projecting) Select(SelectedRow?.Target, fromGrid: true); };
+        panel.Rows.PreviewMouseDown += (_, e) =>
+        {
+            // A tree preview can supersede a still-selected row. A plain click
+            // on that row won't raise SelectionChanged again.
+            if (!projecting && e.ChangedButton == MouseButton.Left && e.ClickCount == 1 &&
+                Keyboard.Modifiers == ModifierKeys.None && SelectedRow is { } row &&
+                ReferenceEquals(HitRow(e)?.Item, row))
+                Select(row.Target, fromGrid: true);
+        };
         panel.Rows.PreviewMouseRightButtonDown += (_, e) =>
         {
             if (HitRow(e) is { IsSelected: false } row)
@@ -299,7 +306,6 @@ public sealed partial class BrowserView : IDisposable
             .Replace("{matched}", count.ToString()).Replace("{total}", total.ToString())
             .Replace("{more_note}", page.HasMore ? Text("objects_page.status_more_note") : "");
         panel.Status.Text = page == null ? "" : $"{summary}  {ObjectsNotice(page)}".Trim();
-        panel.Status.ToolTip = panel.Status.Text;
         panel.Retry.Visibility = page?.Error != null ? Visibility.Visible : Visibility.Collapsed;
         panel.More.Visibility = page is { HasMore: true, Error: null } ? Visibility.Visible : Visibility.Collapsed;
         panel.More.IsEnabled = page?.Loading == false;

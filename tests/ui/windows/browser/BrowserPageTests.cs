@@ -212,6 +212,7 @@ internal static class BrowserControls
         await browser.ActivateKindAsync(MetadataKind.View);
         Check(changes == 6 && browser.ActiveKind == null && !browser.AvailableKinds.Any(), "retired");
         await CatalogSelection(timeout.Token);
+        await GridReselection(timeout.Token);
         fixture.SchemaFixture = true;
         foreach (var driver in new[] { "postgresql", "sqlserver", "mysql", "mariadb" })
             await NestedRefresh(reader, driver, fixture, Calls, timeout.Token);
@@ -220,11 +221,12 @@ internal static class BrowserControls
     private static void Press(TreeViewItem item) => ((FrameworkElement)item.Header).RaiseEvent(new MouseButtonEventArgs(
         Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
 
-    // Add a second, empty SQLite catalog to the existing in-memory fixture.
+    // Extend the in-memory SQLite fixture with an optional empty catalog and table pagination.
     private sealed class CatalogReplies : Interceptor
     {
         internal int Calls;
         internal bool IncludeTemp = true;
+        internal bool PagedTables;
         internal Task? RootGate;
         internal Task? TempGate;
         internal bool Denied;
@@ -254,10 +256,82 @@ internal static class BrowserControls
                     if (IncludeTemp) list.Nodes.Add(new ObjectNode { DisplayName = "temp", Reference = new ObjectRef
                         { SessionId = "fixture", Name = "temp", Kind = ObjectKind.Catalog } });
                 }
+                else if (PagedTables && query.IncludeListMetadata && query.Filter.Kinds.Contains(ObjectKind.Table))
+                {
+                    var list = (ListNodesResponse)(object)reply;
+                    if (query.Page.PageToken == "") list.Page.NextPageToken = "next";
+                    else list.Nodes[0].DisplayName = list.Nodes[0].Reference.Name = "t_second";
+                }
                 return reply;
             }
             return new(Reply(), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => new(), () => { });
         }
+    }
+
+    // objects_page.table.row, objects_page.filter, objects_page.more, object_tree.tree.row.object,
+    // object_tree.tree.row.catalog, object_tree.tree.row.group, inspector.object, inspector.empty.
+    private static async Task GridReselection(CancellationToken ct)
+    {
+        var replies = new CatalogReplies { PagedTables = true, IncludeTemp = false };
+        var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, [new Host().Intercept(replies), "fixture"], null)!;
+        using var browser = new BrowserView(reader, "sqlite");
+        await browser.LoadAsync(ct);
+        var tree = ((DockPanel)browser.Navigation).Children.OfType<TreeView>().Single();
+        var main = tree.Items.OfType<TreeViewItem>().Single();
+        var tables = (TreeViewItem)main.Items[0];
+        var views = (TreeViewItem)main.Items[1];
+        views.IsExpanded = true;
+        while (!views.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject)) await Task.Delay(5, ct);
+        var view = views.Items.OfType<TreeViewItem>().Single();
+        var rows = (DataGrid)browser.Objects.FindName("Rows");
+        var filter = (TextBox)browser.Objects.FindName("Filter");
+        var more = (Button)browser.Objects.FindName("More");
+        filter.Text = "t_";
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        while (rows.Items.Count != 2) await Task.Delay(5, ct);
+        var size = (Size)Application.Current.FindResource("layout_reference_window");
+        browser.Objects.Measure(size);
+        browser.Objects.Arrange(new Rect(size));
+        var first = rows.Items[0];
+        var history = new System.Collections.Generic.List<MetadataObject?>();
+        browser.SelectionChanged += history.Add;
+        var before = replies.Calls;
+        var table = new MetadataObject("fixture", "main", "", "t_first", MetadataKind.Table);
+
+        void PressCell(int index = 0)
+        {
+            var cell = rows.Columns[1].GetCellContent(rows.Items[index]) ?? throw new InvalidDataException("table name cell");
+            var press = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent };
+            cell.RaiseEvent(press);
+            Check(!press.Handled, "native grid input remains available");
+        }
+
+        Press(view);
+        PressCell();
+        rows.SelectedItem = first;
+        Check(history.Count == 2 && Equals(history[0], view.Tag) && history[1] == table, "initial tree to grid");
+        foreach (var node in new[] { view, main, main, tables, tables })
+        {
+            Press(node);
+            Check(history.Last() == (node.Tag as MetadataObject) && rows.SelectedItem == first, "tree takes preview");
+            int count = history.Count;
+            PressCell(1);
+            Check(history.Count == count, "pressing a different row waits for native selection");
+            PressCell();
+            Check(history.Count == count + 1 && history.Last() == table && tree.SelectedItem == node,
+                "reselecting the selected grid row restores the table after " + AutomationProperties.GetName(node));
+            PressCell();
+            Check(history.Count == count + 1 && rows.SelectedItem == first && rows.Items.Count == 2 &&
+                filter.Text == "t_" && replies.Calls == before, "repeat press preserves pages and local filter");
+        }
+        rows.SelectedItems.Add(rows.Items[1]);
+        Press(view);
+        PressCell();
+        Check(rows.SelectedItems.Count == 2 && Equals(history.Last(), view.Tag) && replies.Calls == before,
+            "no speculative single preview during multi-selection");
+        Console.WriteLine("PASS tree leaf, catalog and group to selected grid row, paging, filter and multi-selection");
     }
 
     // object_tree.tree.row.catalog, object_tree.tree.row.group, object_tree.tree.row.expander,
