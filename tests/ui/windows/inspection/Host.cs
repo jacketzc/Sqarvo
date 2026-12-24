@@ -291,6 +291,8 @@ internal sealed class Host : CallInvoker
 
     internal bool SchemaFixture { get; set; }
     internal int CatalogCount { get; set; } = 4;
+    internal bool RootPaging { get; set; }
+    internal Task? ChildGate { get; set; }
     internal string TableName { get; set; } = "t_first";
 
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(
@@ -305,8 +307,10 @@ internal sealed class Host : CallInvoker
                 var reply = new ListNodesResponse { Page = new() };
                 var root = string.IsNullOrEmpty(nested.Parent?.Name);
                 var schemas = nested.Filter?.Kinds.Contains(ObjectKind.Schema) == true;
-                if (!root) await Task.Delay(15, options.CancellationToken);
-                for (int i = 0; i < (root ? CatalogCount : 1); i++)
+                if (!root) await (ChildGate ?? Task.Delay(15)).WaitAsync(options.CancellationToken);
+                bool more = root && nested.Page.PageToken == "next";
+                if (root && RootPaging && !more) reply.Page.NextPageToken = "next";
+                for (int i = more ? CatalogCount : 0; i < (root ? CatalogCount + (more ? 1 : 0) : 1); i++)
                 {
                     var name = root ? "catalog" + i : schemas ? "public" : "item";
                     reply.Nodes.Add(new ObjectNode { DisplayName = name, Reference = new ObjectRef

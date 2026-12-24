@@ -35,6 +35,7 @@ internal sealed class TreeIndent : FrameworkElement
 public sealed partial class BrowserView
 {
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
+    private long connectionRefresh;
     private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private bool replacing;
     private bool collapsing;
@@ -188,11 +189,15 @@ public sealed partial class BrowserView
             .OrderBy(pair => pair.Key is TreeViewItem { Tag: Scope } ? 1 : 0)
             .Select(pair => (Owner: pair.Key, Page: pair.Value, pair.Value.Revision)).ToArray();
         var root = levels[tree];
-        var expected = root.Revision + 1;
+        // Root pagination changes the page revision but does not supersede this
+        // connection refresh, even if a later page fails while Objects is loading.
+        var refresh = ++connectionRefresh;
+        var firstPage = root.Revision + 1;
         await ReadLevelAsync(tree, false, ct);
+        if (root.Revision == firstPage && root.Error != null) return;
         foreach (var child in children)
         {
-            if (disposed || ct.IsCancellationRequested || root.Revision != expected || root.Error != null) return;
+            if (disposed || ct.IsCancellationRequested || refresh != connectionRefresh) return;
             if (levels.TryGetValue(child.Owner, out var active) && active == child.Page &&
                 active.Revision == child.Revision)
                 await ReadLevelAsync(child.Owner, false, ct);

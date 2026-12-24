@@ -278,12 +278,38 @@ internal static class BrowserControls
         await browser.LoadAsync(ct);
         Check(tree.Items.Count == 3 && levels.Count == 1 + (cache.Length - 1) / 4 * 3,
             "only missing namespaces release their child pages");
+        if (driver == "mysql")
+        {
+            before = calls();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.ChildGate = gate.Task;
+            fixture.RootPaging = true;
+            var reload = browser.LoadAsync(ct);
+            while (calls() < before + 2) await Task.Delay(1, ct);
+            var note = (TreeViewItem)tree.Items[^1];
+            var more = ((StackPanel)note.Header).Children.OfType<Button>().Single();
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(Loading(levels[tree]!), "root paging scheduled during child refresh");
+            gate.SetResult();
+            await reload;
+            while (Loading(levels[tree]!)) await Task.Delay(1, ct);
+            Check(calls() == before + levels.Count + 1 && tree.Items.Count == 4,
+                "root pagination must not cancel child refresh");
+            fixture.ChildGate = null;
+            fixture.RootPaging = false;
+            Console.WriteLine("PASS root pagination interleaved with queued child refresh");
+        }
         before = calls();
+        var stopGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.ChildGate = stopGate.Task;
         var pending = browser.LoadAsync(ct);
         while (calls() < before + 2) await Task.Delay(1, ct);
+        var atDisposal = calls();
         browser.Dispose();
+        stopGate.SetResult();
         await pending;
-        Check(levels.Count == 0 && calls() < before + cache.Length, "dispose stops queued child reads");
+        fixture.ChildGate = null;
+        Check(levels.Count == 0 && calls() == atDisposal, "dispose stops queued child reads");
         Console.WriteLine("PASS " + driver + " filtered refresh, cached branches, zero reads on clear and disposal");
     }
 
