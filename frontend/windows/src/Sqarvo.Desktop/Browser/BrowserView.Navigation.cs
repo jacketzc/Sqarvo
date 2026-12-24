@@ -36,7 +36,8 @@ public sealed partial class BrowserView
 {
     private readonly Dictionary<ItemsControl, BrowserPage> levels = [];
     private long connectionRefresh;
-    private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock searchStatus = new() { Visibility = Visibility.Collapsed,
+        TextTrimming = TextTrimming.CharacterEllipsis };
     private bool replacing;
     private bool pressingHeader;
     private bool collapsing;
@@ -49,9 +50,12 @@ public sealed partial class BrowserView
     {
         internal TextBlock Caption => caption;
         internal bool? ExpandedBeforeSearch { get; set; }
+        internal bool CollapsedDuringSearch { get; set; }
 
         protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
         {
+            if (e.Property == IsExpandedProperty)
+                CollapsedDuringSearch = ExpandedBeforeSearch.HasValue && !(bool)e.NewValue;
             // WPF promotes the selected descendant to its parent during the IsExpanded
             // callback, before Collapsed is raised. Guard both that change and its reversal.
             if (e.Property != IsExpandedProperty || (bool)e.NewValue || browser.collapsing ||
@@ -121,7 +125,8 @@ public sealed partial class BrowserView
         search.TextChanged += (_, _) => ApplySearch();
         bar.Children.Add(search);
         AutomationProperties.SetAutomationId(searchStatus, "object_tree.search.status");
-        searchStatus.SetResourceReference(TextBlock.TextProperty, "objects_page.no_matches");
+        searchStatus.SetResourceReference(TextBlock.FontSizeProperty, "font_status");
+        AutomationProperties.SetLiveSetting(searchStatus, AutomationLiveSetting.Polite);
         DockPanel.SetDock(searchStatus, Dock.Bottom);
         root.Children.Add(searchStatus);
         AutomationProperties.SetAutomationId(tree, "object_tree.tree");
@@ -134,12 +139,16 @@ public sealed partial class BrowserView
         {
             if (collapsing || replacing) { e.Handled = true; return; }
             if (disposed) return;
-            if (e.NewValue is not TreeViewItem item) { Select(SelectedRow?.Target); return; }
-            if (item.Tag is Scope or MetadataObject)
+            if (e.NewValue is not NavigationItem item)
             {
-                navigationTag = item.Tag;
+                if (e.NewValue != null) return;
+                navigationTag = null;
                 NavigationUnavailable = false;
+                if (!previewFromGrid) Select(null);
+                return;
             }
+            navigationTag = item.Tag;
+            NavigationUnavailable = false;
             if (pressingHeader) return;
             Select(item.Tag as MetadataObject);
             if (!Keyboard.IsKeyDown(Key.Up) && !Keyboard.IsKeyDown(Key.Down) &&
@@ -172,16 +181,22 @@ public sealed partial class BrowserView
         }
     }
 
-    private Task ActivateScopeAsync(TreeViewItem item)
+    private Task ActivateRowAsync(NavigationItem item)
     {
-        var scope = item.Tag switch
-        {
-            Scope group => group,
-            MetadataObject id when IsNamespace(id) => new Scope(id, MetadataKind.Table),
-            _ => null
-        };
-        return ActivateScopeAsync(scope);
+        if (disposed || replacing || tree.SelectedItem != item) return Task.CompletedTask;
+        // Re-activating the current row does not raise SelectedItemChanged.
+        Select(item.Tag as MetadataObject);
+        return ActivateScopeAsync(item);
     }
+
+    private Task ActivateScopeAsync(TreeViewItem item) => item.Tag switch
+    {
+        Scope group => ActivateScopeAsync(group),
+        MetadataObject id when IsNamespace(id) => ActivateScopeAsync(new Scope(id, MetadataKind.Table)),
+        // A database above the schema level has identity but no listable Objects namespace.
+        MetadataObject { Kind: MetadataKind.Catalog } => ActivateScopeAsync(scope: null),
+        _ => Task.CompletedTask
+    };
 
     private bool IsNamespace(MetadataObject item) => item.Kind == MetadataKind.Schema ||
         (item.Kind == MetadataKind.Catalog && !WithSchemas);
@@ -227,13 +242,17 @@ public sealed partial class BrowserView
     private async Task ReadLevelAsync(ItemsControl owner, bool more, CancellationToken ct = default)
     {
         if (disposed || !levels.TryGetValue(owner, out var page)) return;
+        var previousObjects = objects;
+        var previousRevision = objects?.Revision;
         var oldCount = page.Nodes.Count;
         var task = more ? page.ContinueAsync() : page.RefreshAsync(ct);
         RenderNote(owner, page);
+        if (search.Text.Length != 0) ApplySearch();
         if (!await task || disposed || !levels.TryGetValue(owner, out var active) || active != page) return;
         if (page.Error != null)
         {
             RenderNote(owner, page);
+            if (search.Text.Length != 0) ApplySearch();
             return;
         }
 
@@ -287,14 +306,12 @@ public sealed partial class BrowserView
                 current?.Parent is { Kind: MetadataKind.Schema } schema && schema.Catalog == catalog.Name &&
                 !owner.Items.OfType<TreeViewItem>().Any(item => Equals(item.Tag, schema)))
                 await BrowseAsync(null);
-            if (tree.SelectedItem == null && SelectedRow == null) Select(null);
             return;
         }
-        Select(SelectedRow?.Target);
         var previous = current;
         var catalogs = tree.Items.OfType<TreeViewItem>().Where(x => x.Tag is MetadataObject).ToArray();
         var chosen = catalogs.FirstOrDefault(x => x.Tag is MetadataObject id && id == previous?.Parent)
-            ?? (driver == "sqlite" && previous == null
+            ?? (driver == "sqlite" && previous == null && !NavigationUnavailable
                 ? catalogs.FirstOrDefault(x => x.Tag is MetadataObject { Name: "main" }) : null);
         if (previous?.Parent.Kind == MetadataKind.Schema)
             chosen = catalogs.SelectMany(c => c.Items.OfType<TreeViewItem>())
@@ -306,7 +323,9 @@ public sealed partial class BrowserView
                 chosen.IsExpanded = true;
                 await BrowseAsync(new(parent, MetadataKind.Table), ct);
             }
-            else await ReadObjectsAsync(ct: ct);
+            // A browse or refresh started after this root request already owns the grid.
+            else if (objects == previousObjects && objects?.Revision == previousRevision)
+                await ReadObjectsAsync(ct: ct);
         }
         else await BrowseAsync(null);
     }
@@ -405,13 +424,11 @@ public sealed partial class BrowserView
         // land outside it after the tree reflows. The separate disclosure toggle never browses.
         header.PreviewMouseDown += async (_, args) =>
         {
-            if (disposed || replacing || args.ChangedButton != MouseButton.Left ||
-                !(tag is Scope || tag is MetadataObject id && IsNamespace(id))) return;
+            if (disposed || replacing || args.ChangedButton != MouseButton.Left) return;
             pressingHeader = true;
             try { row.IsSelected = true; }
             finally { pressingHeader = false; }
-            Select(tag as MetadataObject);
-            await ActivateScopeAsync(row);
+            await ActivateRowAsync(row);
         };
         header.PreviewMouseRightButtonDown += (_, _) => row.IsSelected = true;
         return row;
@@ -452,8 +469,11 @@ public sealed partial class BrowserView
         var next = !page.Loading && (retry || page.HasMore);
         if (!next && info.Length == 0 && page.Nodes.Count != 0) return;
         var header = new StackPanel();
-        if (!next && info.Length == 0) info = Text("object_tree.state_level_empty_title");
-        if (info.Length != 0) header.Children.Add(new TextBlock { Text = info, TextWrapping = TextWrapping.Wrap });
+        if (!next && info.Length == 0) info = owner is TreeViewItem { Tag: Scope group }
+            ? Text($"object_tree.kind_{GroupSuffix(group.Kind)}_empty")
+            : Text("object_tree.state_level_empty_title");
+        if (info.Length != 0) header.Children.Add(new TextBlock { Text = info, ToolTip = info,
+            TextTrimming = TextTrimming.CharacterEllipsis });
         if (next)
         {
             var label = retry ? Text("objects_page.btn_retry") :
@@ -471,37 +491,54 @@ public sealed partial class BrowserView
 
     private void ApplySearch()
     {
-        var any = FilterTree(tree, false);
-        searchStatus.Visibility = search.Text.Length > 0 && !any ? Visibility.Visible : Visibility.Collapsed;
+        var term = search.Text.Trim();
+        var result = FilterTree(tree, term, false);
+        searchStatus.Visibility = term.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var key = result.Matched ? "object_tree.search_local_scope" : "object_tree.search_local_empty";
+        searchStatus.SetResourceReference(TextBlock.TextProperty, key);
+        searchStatus.SetResourceReference(FrameworkElement.ToolTipProperty, key);
     }
 
-    private bool FilterTree(ItemsControl owner, bool ancestor)
+    private (bool Visible, bool Matched) FilterTree(ItemsControl owner, string term, bool ancestor)
     {
+        var visible = false;
         var matched = false;
         foreach (TreeViewItem item in owner.Items)
         {
             if (item is NavigationItem branch && branch.HasItems)
             {
-                if (search.Text.Length != 0) branch.ExpandedBeforeSearch ??= branch.IsExpanded;
+                if (term.Length != 0) branch.ExpandedBeforeSearch ??= branch.IsExpanded;
                 else if (branch.ExpandedBeforeSearch is bool expanded)
                 {
                     branch.ExpandedBeforeSearch = null;
+                    branch.CollapsedDuringSearch = false;
                     branch.IsExpanded = expanded;
                 }
             }
             if (item.Tag == null)
             {
-                matched |= item.Visibility == Visibility.Visible;
+                // Keep paging/retry reachable, but never count notes as resource matches.
+                if (levels.TryGetValue(owner, out var level))
+                {
+                    var show = term.Length == 0 || ancestor || level.Error != null || level.HasMore;
+                    item.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                    visible |= show;
+                }
                 continue;
             }
-            var hit = ancestor || AutomationProperties.GetName(item).Contains(search.Text, StringComparison.OrdinalIgnoreCase)
-                || TextSearch.GetText(item).Contains(search.Text, StringComparison.OrdinalIgnoreCase)
-                || item.Tag is MetadataObject id && id.Name.Contains(search.Text, StringComparison.OrdinalIgnoreCase);
-            var child = FilterTree(item, hit);
-            item.Visibility = hit || child ? Visibility.Visible : Visibility.Collapsed;
-            matched |= hit || child;
+            var hit = ancestor || AutomationProperties.GetName(item).Contains(term, StringComparison.OrdinalIgnoreCase)
+                || TextSearch.GetText(item).Contains(term, StringComparison.OrdinalIgnoreCase)
+                || item.Tag is MetadataObject id && id.Name.Contains(term, StringComparison.OrdinalIgnoreCase);
+            var child = FilterTree(item, term, hit);
+            item.Visibility = hit || child.Visible ? Visibility.Visible : Visibility.Collapsed;
+            // Only cached children can be visible. The lazy sentinel must never
+            // cause expansion or an RPC just because the search text changed.
+            if (term.Length != 0 && child.Visible && item is NavigationItem { CollapsedDuringSearch: false })
+                item.IsExpanded = true;
+            visible |= hit || child.Visible;
+            matched |= hit || child.Matched;
         }
-        return matched;
+        return (visible, matched);
     }
 
     private void UpdateTreeLanguage(ItemsControl owner)
@@ -516,6 +553,7 @@ public sealed partial class BrowserView
             UpdateTreeLanguage(item);
         }
         if (levels.TryGetValue(owner, out var page)) RenderNote(owner, page);
+        if (owner == tree) ApplySearch();
     }
 
     private void RestoreNavigation()
@@ -537,6 +575,7 @@ public sealed partial class BrowserView
         {
             if (tree.SelectedItem is TreeViewItem row) row.IsSelected = false;
             NavigationUnavailable = true;
+            if (!previewFromGrid) Select(null);
             TargetAvailabilityChanged?.Invoke();
         }
     }

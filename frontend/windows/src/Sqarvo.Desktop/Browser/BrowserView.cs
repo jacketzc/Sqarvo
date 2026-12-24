@@ -20,6 +20,7 @@ public sealed partial class BrowserView : IDisposable
     private BrowserPage? objects;
     private Scope? current;
     private MetadataObject? selection;
+    private bool previewFromGrid;
     private bool projecting;
     private bool disposed;
 
@@ -53,7 +54,7 @@ public sealed partial class BrowserView : IDisposable
 
     private Task ActivateScopeAsync(Scope? scope)
     {
-        if (disposed || scope == null) return Task.CompletedTask;
+        if (disposed) return Task.CompletedTask;
         ScopeActivated?.Invoke();
         return BrowseAsync(scope);
     }
@@ -65,12 +66,14 @@ public sealed partial class BrowserView : IDisposable
         this.reader = reader;
         driver = driverId.ToLowerInvariant();
         Navigation = BuildNavigation();
+        panel.Status.TextWrapping = TextWrapping.NoWrap;
+        panel.Status.TextTrimming = TextTrimming.CharacterEllipsis;
         panel.Rows.ItemsSource = visible;
         panel.Refresh.Click += async (_, _) => await ReadObjectsAsync();
         panel.More.Click += async (_, _) => await ReadObjectsAsync(more: true);
         panel.Retry.Click += async (_, _) => await ReadObjectsAsync(more: true);
         panel.Filter.TextChanged += (_, _) => { if (!projecting) Project(); };
-        panel.Rows.SelectionChanged += (_, _) => { if (!projecting) Select(SelectedRow?.Target); };
+        panel.Rows.SelectionChanged += (_, _) => { if (!projecting) Select(SelectedRow?.Target, fromGrid: true); };
         panel.Rows.PreviewMouseRightButtonDown += (_, e) =>
         {
             if (HitRow(e) is { IsSelected: false } row)
@@ -84,10 +87,10 @@ public sealed partial class BrowserView : IDisposable
             if (e.ChangedButton == MouseButton.Left && HitRow(e)?.Item is ObjectRow row && row == SelectedRow)
             {
                 e.Handled = true;
-                Open(row.Target);
+                Open(row.Target, fromGrid: true);
             }
         };
-        panel.Rows.ContextMenu = Menu(() => SelectedRow?.Target, () => ReadObjectsAsync());
+        panel.Rows.ContextMenu = Menu(() => SelectedRow?.Target, () => ReadObjectsAsync(), fromGrid: true);
         panel.Rows.ContextMenuOpening += (_, e) =>
         {
             if (e.CursorLeft >= 0 && ItemsControl.ContainerFromElement(panel.Rows,
@@ -121,9 +124,13 @@ public sealed partial class BrowserView : IDisposable
     private DataGridRow? HitRow(MouseEventArgs e) =>
         ItemsControl.ContainerFromElement(panel.Rows, e.OriginalSource as DependencyObject) as DataGridRow;
 
-    private void Select(MetadataObject? item)
+    private void Select(MetadataObject? item, bool fromGrid = false)
     {
-        if (disposed || selection == item) return;
+        if (disposed) return;
+        // The same reference can be selected in both controls. Only the owner
+        // of the preview may clear it when its rows are replaced.
+        previewFromGrid = fromGrid;
+        if (selection == item) return;
         selection = item;
         SelectionChanged?.Invoke(item);
     }
@@ -137,14 +144,14 @@ public sealed partial class BrowserView : IDisposable
         _ => null
     };
 
-    private void Open(MetadataObject? item)
+    private void Open(MetadataObject? item, bool fromGrid = false)
     {
         if (disposed || item == null || Command(item.Kind) == null) return;
-        Select(item);
+        Select(item, fromGrid);
         if (!disposed && selection == item) OpenRequested?.Invoke(item);
     }
 
-    private ContextMenu Menu(Func<MetadataObject?> target, Func<Task> refresh)
+    private ContextMenu Menu(Func<MetadataObject?> target, Func<Task> refresh, bool fromGrid = false)
     {
         var menu = new ContextMenu();
         menu.SetResourceReference(AutomationProperties.NameProperty, "objects_page.row_menu");
@@ -157,7 +164,7 @@ public sealed partial class BrowserView : IDisposable
             {
                 var open = new MenuItem();
                 open.SetResourceReference(HeaderedItemsControl.HeaderProperty, command);
-                open.Click += (_, _) => { if (item == target()) Open(item); };
+                open.Click += (_, _) => { if (item == target()) Open(item, fromGrid); };
                 menu.Items.Add(open);
             }
             var update = new MenuItem();
@@ -198,15 +205,15 @@ public sealed partial class BrowserView : IDisposable
                 e.OriginalSource as DependencyObject) is DataGridRow))
         {
             e.Handled = true;
-            if (!e.IsRepeat) Open(SelectedRow?.Target);
+            if (!e.IsRepeat) Open(SelectedRow?.Target, fromGrid: true);
         }
-        else if (e.Key == Key.Enter && tree.IsKeyboardFocusWithin && tree.SelectedItem is TreeViewItem item
-            && item.IsVisible && item.IsKeyboardFocused && item.Tag != null)
+        else if (e.Key == Key.Enter && sender == Navigation && e.OriginalSource is NavigationItem item &&
+            item == tree.SelectedItem && item.Visibility == Visibility.Visible)
         {
             e.Handled = true;
             if (e.IsRepeat) return;
+            await ActivateRowAsync(item);
             if (item.Tag is MetadataObject target && Command(target.Kind) != null) Open(target);
-            else await ActivateScopeAsync(item);
         }
     }
 
@@ -224,7 +231,7 @@ public sealed partial class BrowserView : IDisposable
             panel.Rows.ItemsSource = visible;
         }
         finally { projecting = false; }
-        Select(null);
+        if (previewFromGrid) Select(null);
         KindChanged?.Invoke();
         if (objects == null) ShowStatus();
         return ReadObjectsAsync(ct: ct);
@@ -276,7 +283,7 @@ public sealed partial class BrowserView : IDisposable
         }
         finally { projecting = false; }
         ShowStatus();
-        if (selected.Count != 0 && (selection == null || selected.Contains(selection))) Select(SelectedRow?.Target);
+        if (previewFromGrid) Select(SelectedRow?.Target, fromGrid: true);
     }
 
     private void ShowStatus()
@@ -288,17 +295,37 @@ public sealed partial class BrowserView : IDisposable
         panel.Scope.Text = current is { } scope ? $"{Path(scope.Parent)}  /  {Text(GroupKey(scope.Kind))}" : "";
         var count = panel.Rows.Items.Count;
         var total = page?.Nodes.Count ?? 0;
-        var summary = page == null ? "" : Text("objects_page.status_total")
+        var summary = page is not { Loaded: true } ? "" : Text("objects_page.status_total")
             .Replace("{matched}", count.ToString()).Replace("{total}", total.ToString())
             .Replace("{more_note}", page.HasMore ? Text("objects_page.status_more_note") : "");
-        panel.Status.Text = page == null ? "" : $"{summary}  {Notice(page)}".TrimEnd();
+        panel.Status.Text = page == null ? "" : $"{summary}  {ObjectsNotice(page)}".Trim();
+        panel.Status.ToolTip = panel.Status.Text;
         panel.Retry.Visibility = page?.Error != null ? Visibility.Visible : Visibility.Collapsed;
         panel.More.Visibility = page is { HasMore: true, Error: null } ? Visibility.Visible : Visibility.Collapsed;
         panel.More.IsEnabled = page?.Loading == false;
-        panel.Empty.Visibility = count == 0 && page is not { Loading: true } && page?.Error == null
+        panel.Empty.Visibility = count == 0 && page is not { Loading: true } && page?.Error == null &&
+            (total != 0 || page is not { HasMore: true })
             ? Visibility.Visible : Visibility.Collapsed;
         panel.Empty.SetResourceReference(TextBlock.TextProperty, page == null ? "objects_page.empty_body" :
             total == 0 ? "objects_page.status_empty" : "objects_page.no_matches");
+    }
+
+    private string ObjectsNotice(BrowserPage page)
+    {
+        if (page.Error is not { } code || code == "cancelled") return Notice(page);
+        var headline = code switch
+        {
+            "session.not_found" => "session_lost",
+            "metadata.rpc.Unavailable" => "unavailable",
+            "metadata.permission_denied" => "permission_denied",
+            "metadata.object_not_found" => "not_found",
+            "metadata.object_kind_unsupported" => "kind_unsupported",
+            "metadata.filter_invalid" => "filter_invalid",
+            "capability.unsupported" => "unsupported",
+            _ => "other"
+        };
+        return Text("objects_page.status_read_failed").Replace("{headline}", Text($"data_page.err_{headline}_head"))
+            .Replace("{code}", code);
     }
 
     private string Notice(BrowserPage page) => page.Error switch

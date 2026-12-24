@@ -16,6 +16,10 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Grpc.Core;
+using Grpc.Core.Interceptors;
+using Sqarvo.Common.V1;
+using Sqarvo.Services.V1;
 using Sqarvo.Desktop.Display;
 
 // object_tree.tree.row, object_tree.tree.row.expander, object_tree.tree.row.group, object_tree.header.collapse_all,
@@ -70,8 +74,6 @@ internal static class BrowserControls
         Check(!catalog.IsExpanded && activations == 0 && changes == 1, "collapse only");
         toggle.IsChecked = true;
         Check(catalog.IsExpanded && activations == 0 && changes == 1, "expand only");
-        static void Press(TreeViewItem item) => ((FrameworkElement)item.Header).RaiseEvent(new MouseButtonEventArgs(
-            Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
         Press(tables);
         Check(tables.IsSelected && activations == 1 && changes == 1, "press current category");
         await browser.ActivateKindAsync(MetadataKind.View);
@@ -209,9 +211,201 @@ internal static class BrowserControls
         browser.CollapseAll();
         await browser.ActivateKindAsync(MetadataKind.View);
         Check(changes == 6 && browser.ActiveKind == null && !browser.AvailableKinds.Any(), "retired");
+        await CatalogSelection(timeout.Token);
         fixture.SchemaFixture = true;
         foreach (var driver in new[] { "postgresql", "sqlserver", "mysql", "mariadb" })
             await NestedRefresh(reader, driver, fixture, Calls, timeout.Token);
+    }
+
+    private static void Press(TreeViewItem item) => ((FrameworkElement)item.Header).RaiseEvent(new MouseButtonEventArgs(
+        Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+
+    // Add a second, empty SQLite catalog to the existing in-memory fixture.
+    private sealed class CatalogReplies : Interceptor
+    {
+        internal int Calls;
+        internal bool IncludeTemp = true;
+        internal Task? RootGate;
+        internal Task? TempGate;
+        internal bool Denied;
+
+        public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(TRequest request,
+            ClientInterceptorContext<TRequest, TResponse> context, AsyncUnaryCallContinuation<TRequest, TResponse> next)
+        {
+            var query = (ListNodesRequest)(object)request;
+            async Task<TResponse> Reply()
+            {
+                var root = RootGate;
+                var temp = TempGate;
+                Interlocked.Increment(ref Calls);
+                if (query.Parent.Name == "temp")
+                {
+                    if (temp != null) await temp; // Intentionally ignores cancellation.
+                    if (Denied) throw new RpcException(new Status(StatusCode.PermissionDenied, ""),
+                        new Metadata { { "sqarvo-error-code", "metadata.permission_denied" } });
+                    return (TResponse)(object)new ListNodesResponse { Page = new() };
+                }
+                using var call = next(request, context);
+                var reply = await call.ResponseAsync;
+                if (query.Parent.Name == "")
+                {
+                    if (root != null) await root;
+                    var list = (ListNodesResponse)(object)reply;
+                    if (IncludeTemp) list.Nodes.Add(new ObjectNode { DisplayName = "temp", Reference = new ObjectRef
+                        { SessionId = "fixture", Name = "temp", Kind = ObjectKind.Catalog } });
+                }
+                return reply;
+            }
+            return new(Reply(), Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => new(), () => { });
+        }
+    }
+
+    // object_tree.tree.row.catalog, object_tree.tree.row.group, object_tree.tree.row.expander,
+    // object_tree.search.status, objects_page.empty, inspector.catalog, inspector.empty.
+    private static async Task CatalogSelection(CancellationToken ct)
+    {
+        var replies = new CatalogReplies();
+        var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, [new Host().Intercept(replies), "fixture"], null)!;
+        using var browser = new BrowserView(reader, "sqlite");
+        var navigation = (DockPanel)browser.Navigation;
+        var tree = navigation.Children.OfType<TreeView>().Single();
+        var search = navigation.Children.OfType<DockPanel>().Single().Children.OfType<TextBox>().Single();
+        var status = navigation.Children.OfType<TextBlock>().Single();
+        var rows = (DataGrid)browser.Objects.FindName("Rows");
+        var scope = (TextBlock)browser.Objects.FindName("Scope");
+        var counts = (TextBlock)browser.Objects.FindName("Status");
+        var empty = (TextBlock)browser.Objects.FindName("Empty");
+        var filter = (TextBox)browser.Objects.FindName("Filter");
+        var retry = (Button)browser.Objects.FindName("Retry");
+        var history = new System.Collections.Generic.List<MetadataObject?>();
+        browser.SelectionChanged += history.Add;
+        async Task Wait(Func<bool> ready, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+        {
+            try
+            {
+                while (!ready()) await Task.Delay(2, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException($"CatalogSelection line {line}, {scope.Text}, {counts.Text}, {replies.Calls} calls");
+            }
+        }
+        static string Label(string key) => (string)Application.Current.FindResource(key);
+        await browser.LoadAsync(ct);
+        var main = tree.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "main" });
+        var temp = tree.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "temp" });
+        var tempId = new MetadataObject("fixture", "", "", "temp", MetadataKind.Catalog);
+        var mainId = tempId with { Name = "main" };
+        var tables = (TreeViewItem)temp.Items[0];
+        var mainTables = (TreeViewItem)main.Items[0];
+        mainTables.IsExpanded = true;
+        await Wait(() => mainTables.Items.OfType<TreeViewItem>().Any(i => i.Tag is MetadataObject));
+        var first = mainTables.Items.OfType<TreeViewItem>().Single();
+        Press(first);
+        Check(first.IsSelected && history.Single() is { Catalog: "main", Name: "t_first" }, "tree table preview");
+        rows.SelectedIndex = 0;
+        Check(history.Count == 1, "grid and tree share the same table identity");
+        temp.IsExpanded = true;
+        Check(history.Count == 1 && rows.SelectedIndex == 0 && !temp.IsSelected, "arrow only");
+        Press(temp);
+        Check(history.Count == 2 && history.Last() == tempId && temp.IsSelected && rows.SelectedItem == null &&
+            scope.Text.StartsWith("temp "), "temp replaces table without transient or final empty preview");
+        await Wait(() => empty.Visibility == Visibility.Visible);
+        Check(empty.Text == Label("objects_page.status_empty") && history.Last() == tempId, "empty catalog");
+        int before = replies.Calls;
+        Press(tables);
+        Check(tables.IsSelected && history.Last() == null && scope.Text.StartsWith("temp "), "empty group");
+        Press(temp);
+        Press(temp);
+        Check(history.Last() == tempId && replies.Calls == before, "reselect without reads");
+        tables.IsExpanded = true;
+        await Wait(() => tables.Items.OfType<TreeViewItem>().Any(i => i.Header is StackPanel && replies.Calls > before &&
+            AutomationProperties.GetName(i) != Label("objects_page.status_loading")));
+        Check(AutomationProperties.GetName((TreeViewItem)tables.Items[0]) == Label("object_tree.kind_tables_empty"),
+            "empty group uses its own resource");
+        search.Text = "missing";
+        Check(status.Visibility == Visibility.Visible && status.Text == Label("object_tree.search_local_empty") &&
+            temp.Visibility == Visibility.Collapsed, "empty note is not a search match");
+        search.Text = "  TeMp ";
+        Check(status.Text == Label("object_tree.search_local_scope") && temp.Visibility == Visibility.Visible,
+            "loaded catalog search");
+        search.Clear();
+        Check(temp.IsSelected && history.Last() == tempId && replies.Calls == before + 1, "clear restores temp");
+        main.IsExpanded = false;
+        search.Text = "t_first";
+        Check(main.IsExpanded && first.Visibility == Visibility.Visible, "reveal loaded search result");
+        main.IsExpanded = false;
+        search.Text = "t_f";
+        Check(!main.IsExpanded, "respect explicit collapse during filtering");
+        search.Clear();
+        Check(!main.IsExpanded && history.Last() == tempId && replies.Calls == before + 1,
+            "search preserves normal expansion and reads no additional pages");
+
+        Press(main);
+        await Wait(() => rows.Items.Count == 1);
+        rows.SelectedIndex = 0;
+        Press(main);
+        filter.Text = "missing";
+        filter.Clear();
+        Check(history.Last() == mainId && rows.Items.Count == 1, "same catalog beats previous grid preview");
+        await browser.ActivateKindAsync(MetadataKind.View);
+        Check(main.IsSelected && history.Last() == mainId, "toolbar keeps catalog preview");
+        rows.SelectedIndex = 0;
+        var enter = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Enter)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        main.RaiseEvent(enter);
+        Check(enter.Handled && history.Last() == mainId && browser.ActiveKind == MetadataKind.Table,
+            "Enter reactivates selected catalog");
+        await Wait(() => rows.Items.Count == 1);
+
+        var root = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        replies.RootGate = root.Task;
+        before = replies.Calls;
+        var refresh = browser.LoadAsync(ct);
+        await Wait(() => replies.Calls > before);
+        Press(temp);
+        // The session serializes reads. The identity must change before the queued page can start.
+        Check(history.Last() == tempId && rows.Items.Count == 0, "queued temp has its own preview");
+        int count = history.Count;
+        root.SetResult();
+        await refresh;
+        await Wait(() => empty.Visibility == Visibility.Visible);
+        Check(history.Count == count && history.Last() == tempId && temp.IsSelected, "late root preserves temp");
+        Press(main);
+        await Wait(() => rows.Items.Count == 1);
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        replies.TempGate = late.Task;
+        before = replies.Calls;
+        Press(temp);
+        await Wait(() => replies.Calls > before);
+        Check(counts.Text == Label("objects_page.status_loading"), "pending page has no confirmed counts");
+        Press(main);
+        late.SetResult();
+        await Wait(() => rows.Items.Count == 1);
+        Check(history.Last() == mainId && scope.Text.StartsWith("main "), "late empty response after return");
+        replies.Denied = true;
+        Press(temp);
+        await Wait(() => retry.Visibility == Visibility.Visible);
+        Check(history.Last() == tempId && empty.Visibility != Visibility.Visible, "failure retains catalog");
+        Check(counts.Text == Label("objects_page.status_read_failed")
+            .Replace("{headline}", Label("data_page.err_permission_denied_head"))
+            .Replace("{code}", "metadata.permission_denied"), "failed first read is not an empty result");
+        replies.Denied = false;
+        retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Wait(() => empty.Visibility == Visibility.Visible);
+        Check(history.Last() == tempId, "retry retains catalog");
+        replies.IncludeTemp = false;
+        await browser.LoadAsync(ct);
+        Check(history.Last() == null && scope.Text == "" && browser.ActiveKind == null, "removed catalog");
+        replies.IncludeTemp = true;
+        await browser.LoadAsync(ct);
+        Check(history.Last() == null && scope.Text == "" && tree.SelectedItem == null,
+            "returning catalog requires explicit selection");
+        Press(tree.Items.OfType<TreeViewItem>().Single(i => i.Tag is MetadataObject { Name: "temp" }));
+        Check(history.Last() == tempId && scope.Text.StartsWith("temp "), "explicit reselection after removal");
+        await Wait(() => empty.Visibility == Visibility.Visible);
+        Console.WriteLine("PASS catalog identity, empty group, search, reactivation, Enter, late reads, retry and removal");
     }
 
     private static System.Collections.IDictionary Levels(BrowserView browser) =>
@@ -254,6 +448,22 @@ internal static class BrowserControls
         }
         var cache = levels.Values.Cast<object>().ToArray();
         Check(cache.Length > 9, "more open branches than the reader admission limit");
+        if (schemas)
+        {
+            MetadataObject? preview = null;
+            browser.SelectionChanged += item => preview = item;
+            var rows = (DataGrid)browser.Objects.FindName("Rows");
+            var schema = (TreeViewItem)catalogs[0].Items[0];
+            Press(schema);
+            while (rows.Items.Count == 0) await Task.Delay(5, ct);
+            Check(Equals(preview, schema.Tag) && browser.ActiveKind == MetadataKind.Table,
+                driver + " schema owns the preview and the Objects scope");
+            rows.SelectedIndex = 0;
+            int prior = calls();
+            Press(catalogs[1]);
+            Check(Equals(preview, catalogs[1].Tag) && rows.Items.Count == 0 && browser.ActiveKind == null &&
+                calls() == prior, driver + " catalog cannot inherit the previous schema or read an inferred one");
+        }
         search.Text = "item";
         browser.CollapseAll();
         int before = calls();
@@ -414,6 +624,10 @@ using var catalogs = new BrowserPage(new(catalogRoot), (request, _) =>
         [new(catalog, "main", true, "", null)], "", 1, false, null)));
 await catalogs.RefreshAsync();
 Check(catalogs.Nodes.Single().Reference == catalog, "catalog identity");
+using var invalidEmpty = new BrowserPage(new(catalog), (_, _) =>
+    Task.FromResult(new MetadataPage("other", catalog, [], "", 0, false, null)));
+await invalidEmpty.RefreshAsync();
+Check(invalidEmpty.Error == "metadata.page", "empty results must belong to the requested session");
 var second = new TaskCompletionSource<MetadataPage>();
 var reads = 0;
 using var views = new BrowserPage(new(catalog, Kinds: [MetadataKind.View, MetadataKind.MaterializedView]),

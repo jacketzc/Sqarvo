@@ -21,6 +21,7 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
 
     public IReadOnlyList<MetadataNode> Nodes => nodes;
     public bool Loading => pending != null;
+    public bool Loaded { get; private set; }
     public long Revision { get; private set; }
     public bool Appended { get; private set; }
     public bool HasMore => next.Length != 0 && !Limited;
@@ -52,7 +53,8 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
             request.Token.ThrowIfCancellationRequested();
             var page = await read(query with { PageToken = token }, request.Token);
             request.Token.ThrowIfCancellationRequested();
-            if (page.Parent != query.Parent || page.Nodes.Length > query.PageSize ||
+            if (page.Parent != query.Parent || (query.Parent != null && page.SessionId != query.Parent.SessionId) ||
+                page.Nodes.Length > query.PageSize ||
                 (token.Length != 0 && page.NextPageToken == token) ||
                 page.Nodes.Any(n => !InScope(n.Reference, page.SessionId)))
                 throw new InvalidDataException();
@@ -68,6 +70,7 @@ internal sealed class BrowserPage(NodeQuery query, Func<NodeQuery, CancellationT
             next = page.NextPageToken;
             Limited = page.Nodes.Length > available ||
                 (next.Length == 0 ? page.Truncated : page.Nodes.Length == available);
+            Loaded = true;
         }
         catch (Exception error)
         {
