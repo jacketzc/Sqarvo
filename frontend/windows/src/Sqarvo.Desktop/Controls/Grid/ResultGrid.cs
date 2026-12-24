@@ -117,7 +117,7 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
             return;
         var row = (GridRow)e.Row.Item;
         int column = e.Column.DisplayIndex;
-        if (editor.Text == EditorText(row[column])) return;
+        if (editor.Text == EditorText(row[column]) && !(bool)editor.GetValue(NullEditedProperty)) return;
         if (!row.TryDraft(column, editor.Text))
         {
             e.Cancel = true;
@@ -199,13 +199,27 @@ public sealed partial class ResultGrid : DataGrid, IDisposable
     // Display markers are never editor input. An untouched null stays null on commit.
     private static string EditorText(GridValue value) => value.Text ?? "";
 
+    // A null and an explicit empty string share the same editor buffer. Track
+    // changes on that editor alone so cancelling cannot affect the next edit.
+    private static readonly DependencyProperty NullEditedProperty = DependencyProperty.RegisterAttached(
+        "NullEdited", typeof(bool), typeof(ResultGrid), new PropertyMetadata(false));
+
     private sealed class ResultColumn(int index) : DataGridTextColumn
     {
         protected override FrameworkElement GenerateEditingElement(DataGridCell cell, object dataItem)
         {
             var editor = (TextBox)base.GenerateEditingElement(cell, dataItem);
-            editor.Text = EditorText(((GridRow)dataItem)[index]);
+            var value = ((GridRow)dataItem)[index];
+            editor.Text = EditorText(value);
+            if (value.Text is null) editor.TextChanged += TrackNullEdit;
             return editor;
+        }
+
+        private static void TrackNullEdit(object sender, TextChangedEventArgs e)
+        {
+            var editor = (TextBox)sender;
+            if (e.Changes.Count == 0) return;
+            editor.SetValue(NullEditedProperty, e.UndoAction != UndoAction.Undo || editor.CanUndo);
         }
     }
 }

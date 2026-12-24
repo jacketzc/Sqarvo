@@ -12,7 +12,7 @@ internal static class CoreTests
     /// <summary>data_page.grid.cell, data_page.editor, tabs.query.results.grid. STA without a window.</summary>
     public static void CellContent(Application app)
     {
-        GridValue[] values = [new(null), new(""), new("NULL"), new("\"\""), new("001.00"), new("", true)];
+        GridValue[] values = [new(null), new(""), new("NULL"), new("\"\""), new("001.00"), new("", true), new(null)];
         using var pages = new GridPages(1, values.Length, (_, _, _) => Task.FromResult<GridValue[][]>([values]));
         var page = pages.GetAsync(0).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         var row = page.Rows[0];
@@ -30,6 +30,12 @@ internal static class CoreTests
         Check(Label(0) == "(null)" && Label(1) == "\"\"" && Label(2) == "NULL" &&
             Label(3) == "\"\"" && Label(4) == "001.00", "NULL, empty and literal cell labels");
         string Help(int c) => AutomationProperties.GetHelpText(grid.Columns[c].GetCellContent(row));
+        string LiteralTip() => ((string)host.FindResource("data_page.value_text_tip"))
+            .Replace("{type_name}", (string)host.FindResource("data_page.value_type_missing"))
+            .Replace("{chars}", "4");
+        string chineseTip = LiteralTip();
+        Check(Help(2) == chineseTip && Equals(grid.Columns[2].GetCellContent(row).ToolTip, chineseTip),
+            "literal NULL has localized text help and tooltip without inferred type");
         Check(Help(0) == (string)app.FindResource("data_page.value_null_tip") &&
             Help(1) == (string)app.FindResource("data_page.value_empty_text_tip") &&
             Help(2) != Help(0) && Help(3) != Help(1), "accessible value distinctions");
@@ -67,18 +73,55 @@ internal static class CoreTests
         Check(grid.Columns[4].GetCellContent(row) == editor && editor.Text == "输入中", "catalog switch keeps input");
         Check(Help(0) != previous && Help(0) == (string)host.FindResource("data_page.value_null_tip"),
             "catalog switch refreshes accessible help");
+        string englishTip = LiteralTip();
+        Check(chineseTip != englishTip && Help(2) == englishTip &&
+            Equals(grid.Columns[2].GetCellContent(row).ToolTip, englishTip),
+            "catalog switch refreshes literal NULL help and tooltip");
         Check(grid.CancelEdit(DataGridEditingUnit.Row) && row[4].Text == "001.00", "cancel restores raw value");
         Check(Edit(1).Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) && row[1].Text == "",
             "empty editor has no display quotes");
+        void ClearNull()
+        {
+            var input = Edit(0);
+            Check(input.Text == "", "NULL editor starts blank");
+            input.SelectedText = "x";
+            input.SelectAll();
+            input.SelectedText = "";
+            Check(input.Text == "", "explicitly cleared editor");
+        }
+        void CheckCopy(string expected)
+        {
+            grid.SelectedCells.Clear();
+            grid.SelectedCells.Add(new DataGridCellInfo(row, grid.Columns[0]));
+            copied = null;
+            Check(grid.CopySelection() == CopyStatus.Copied && copied == expected, $"first cell TSV {expected}");
+        }
+        ClearNull();
+        Check(grid.CancelEdit(DataGridEditingUnit.Row) && row[0].Text == null,
+            "cancel after clearing preserves SQL NULL");
+        grid.UpdateLayout();
+        Check(Label(0) == "(null)", "cancel restores NULL label");
+        CheckCopy(@"\N");
         Check(Edit(0).Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == null,
             "untouched SQL NULL stays null");
-        Edit(0).Text = "(null)";
-        Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == "(null)",
+        CheckCopy(@"\N");
+        var undo = Edit(0);
+        undo.SelectedText = "x";
+        Check(undo.Undo() && undo.Text == "" && grid.CommitEdit(DataGridEditingUnit.Row, true) &&
+            row[0].Text == null, "undo back to original preserves SQL NULL");
+        ClearNull();
+        Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && row[0].Text == "",
+            "clearing SQL NULL stages an empty string");
+        grid.UpdateLayout();
+        Check(Label(0) == "\"\"" && Help(0) == Help(1), "empty draft label and help");
+        CheckCopy("\"\"");
+        Edit(6).Text = "(null)";
+        Check(grid.CommitEdit(DataGridEditingUnit.Row, true) && row[6].Text == "(null)",
             "literal null label remains editable text");
         Check(row.TryDraft(2, "") && Label(2) == "\"\"" && Help(2) == Help(1) &&
-            row.TryDraft(2, "NULL") && Label(2) == "NULL" && Help(2) != Help(1),
+            row.TryDraft(2, "NULL") && Label(2) == "NULL" && Help(2) == englishTip,
             "draft and revert update the bound label");
-        Console.WriteLine("PASS windowless grid labels, accessible help, catalog switch, raw edits, drafts and copy");
+        Console.WriteLine("PASS windowless grid labels, localized NULL help, catalog switch, cancel/unchanged/clear, drafts and copy");
     }
 
     public static async Task Run()

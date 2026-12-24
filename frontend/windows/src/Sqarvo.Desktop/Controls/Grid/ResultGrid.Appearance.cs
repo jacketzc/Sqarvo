@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,6 +20,24 @@ public sealed partial class ResultGrid
             double inset = (double)args.NewValue;
             ((ResultGrid)owner).Resources["grid.cellInset"] = new Thickness(inset, 0, inset, 0);
         }));
+
+    // GridValue supplies the literal text but no database type metadata.
+    // Format once per grid and refresh when either catalog entry changes.
+    private const string LiteralNull = "NULL";
+    private static readonly DependencyProperty TextTipProperty = DependencyProperty.Register(
+        "TextTip", typeof(string), typeof(ResultGrid), new PropertyMetadata(UpdateLiteralNullTip));
+    private static readonly DependencyProperty MissingTypeProperty = DependencyProperty.Register(
+        "MissingType", typeof(string), typeof(ResultGrid), new PropertyMetadata(UpdateLiteralNullTip));
+
+    private static void UpdateLiteralNullTip(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+    {
+        var grid = (ResultGrid)owner;
+        if (grid.GetValue(TextTipProperty) is string template && grid.GetValue(MissingTypeProperty) is string missing)
+            grid.Resources["grid.literalNullTip"] = template.Replace("{type_name}", missing)
+                .Replace("{chars}", LiteralNull.Length.ToString(CultureInfo.InvariantCulture));
+        else
+            grid.Resources.Remove("grid.literalNullTip");
+    }
 
     private FontWeight Weight(string key) => FontWeight.FromOpenTypeWeight((int)Metric(key));
 
@@ -43,6 +62,8 @@ public sealed partial class ResultGrid
         SetResourceReference(VerticalGridLinesBrushProperty, border);
         SetResourceReference(BorderBrushProperty, border);
         SetResourceReference(CellInsetProperty, "table_grid_cell_padding");
+        SetResourceReference(TextTipProperty, "data_page.value_text_tip");
+        SetResourceReference(MissingTypeProperty, "data_page.value_type_missing");
         if (TryFindResource("display.fontFamily") is FontFamily)
             SetResourceReference(FontFamilyProperty, "display.fontFamily");
         GridLinesVisibility = DataGridGridLinesVisibility.All;
@@ -152,6 +173,7 @@ public sealed partial class ResultGrid
         });
         var empty = Describe(cell, EmptyCell, "data_page.value_empty_text_tip");
         empty.Setters.Add(new Setter(TextBlock.TextProperty, EmptyLabel));
+        Describe(cell, new GridValue(LiteralNull), "grid.literalNullTip");
         Describe(new Binding($"[{index}].Incomplete"), true, "data_page.cell_truncated_tip");
         return style;
     }
