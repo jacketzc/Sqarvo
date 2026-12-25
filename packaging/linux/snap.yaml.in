@@ -25,9 +25,15 @@ plugs:
     interface: content
     target: $SNAP/gpu-2604
     default-provider: mesa-2604
+slots:
+  application:
+    interface: dbus
+    bus: session
+    name: io.sqarvo.Sqarvo
 apps:
   sqarvo:
     command: bin/launch
+    slots: [application]
     environment:
       SNAP_DESKTOP_RUNTIME: $SNAP/gnome-platform
       GTK_USE_PORTAL: '1'

@@ -6,11 +6,22 @@ cd "$here/../.."
 source "$here/version.sh"
 commit=$(checked_source_commit .)
 version=$(read_product_version VERSION)
-archive=$(realpath -e "${2:?expected mode and tar.gz}")
+input=$(realpath -e "${2:?expected mode and tar.gz}")
 [[ $(dpkg --print-architecture) == amd64 && $(. /etc/os-release; echo "$ID-$VERSION_ID") == ubuntu-26.04 ]]
+mkdir -p dist
+work=$(mktemp -d "$PWD/dist/snap.XXXXXXXX")
+archive=$work/${input##*/}
+cp -- "$input" "$input.sha256" "$work/"
 case "$1" in
   release)
     [[ $(git rev-parse "v$version^{commit}") == "$commit" ]]
+    digest=$(gh api "repos/jacketzc/Sqarvo/releases/tags/v$version" \
+      --jq "select(.draft == false and .prerelease == false and .tag_name == \"v$version\") |
+            .assets[] | select(.name == \"sqarvo-$version-linux-x86_64.tar.gz\") | .digest")
+    [[ "$digest" == "sha256:$(sha256sum < "$archive" | cut -d' ' -f1)" ]] || {
+      echo 'Release asset digest mismatch' >&2
+      exit 1
+    }
     gh attestation verify "$archive" --repo jacketzc/Sqarvo \
       --signer-workflow jacketzc/Sqarvo/.github/workflows/packaging.yml \
       --source-ref "refs/tags/v$version" --source-digest "$commit"
@@ -19,9 +30,8 @@ case "$1" in
   *) echo 'Expected local or release' >&2; exit 1 ;;
 esac
 "$here/verify-tar.sh" "$archive" "$version" "$commit"
-work=$(mktemp -d "$PWD/dist/snap.XXXXXXXX")
 root=$work/prime
-mkdir -p "$root"/{meta/gui,gnome-platform,gpu-2604}
+mkdir -p "$root"/{meta/gui,gnome-platform/usr/libexec/glycin-loaders,gpu-2604}
 tar -xzf "$archive" --strip-components=1 -C "$root"
 sed "s/@VERSION@/$version/" "$here/snap.yaml.in" > "$root/meta/snap.yaml"
 cp "$root/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg" "$root/meta/gui/icon.svg"
@@ -41,5 +51,6 @@ for pair in libodbc2:libodbc.so.2 libltdl7:libltdl.so.7; do
   path=usr/share/doc/${pair%:*}/copyright
   install -Dm644 "/$path" "$root/$path"
 done
+[[ $(checked_source_commit .) == "$commit" ]]
 snap pack "$root" "$work"
 (cd "$work" && sha256sum ./*.snap)

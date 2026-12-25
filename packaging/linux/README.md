@@ -382,7 +382,7 @@ packaging/linux/build-snap.sh local "dist/sqarvo-$(cat VERSION)-linux-x86_64.tar
 
 local 仅供隔离测试。正式输入须从本仓库对应的正式 Release 获取 tar 和清单，
 在对应标签提交上运行 `packaging/linux/build-snap.sh release <tar.gz>`。
-此模式额外使用支持 attestation 的 GitHub CLI 核验构建工作流、标签、提交和摘要。
+此模式额外使用支持 attestation 的 GitHub CLI 核验正式 Release 资产摘要、构建工作流、标签和提交。
 不要投递本地候选或缺少 Snap 凭据隔离的旧包。
 
 桌面命令为 `sqarvo`，外部 MCP 客户端的 stdio 命令为 `/snap/bin/sqarvo.mcp`。
