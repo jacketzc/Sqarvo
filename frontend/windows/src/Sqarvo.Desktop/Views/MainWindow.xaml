@@ -47,25 +47,43 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- Keep the focus cue in WPF's adorner. Pointer feedback leaves the
+             underlying category or action fill and the reserved inset in place. -->
         <ControlTemplate x:Key="CommandFace" TargetType="ButtonBase">
             <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource radius_sm_corners}"
-                    Padding="{TemplateBinding Padding}" BorderThickness="{TemplateBinding BorderThickness}"
-                    BorderBrush="{TemplateBinding BorderBrush}">
-                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                    BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                    Tag="{DynamicResource display.highContrast}">
+                <Border x:Name="Feedback" CornerRadius="{DynamicResource radius_sm_corners}" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                </Border>
             </Border>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.secondary}"/>
-                </Trigger>
-                <Trigger Property="IsKeyboardFocused" Value="True">
-                    <Setter TargetName="Face" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+                    <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource workspace.hover}"/>
                 </Trigger>
                 <Trigger Property="IsPressed" Value="True">
-                    <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
+                    <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource workspace.pressed}"/>
                 </Trigger>
+                <!-- Only high contrast replaces the underlying fill with opaque system
+                     colors. Translucent feedback keeps each action's own foreground. -->
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag, ElementName=Face}" Value="True"/>
+                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Feedback" Property="TextElement.Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag, ElementName=Face}" Value="True"/>
+                        <Condition Binding="{Binding IsPressed, RelativeSource={RelativeSource Self}}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter TargetName="Feedback" Property="TextElement.Foreground" Value="{DynamicResource workspace.onSelected}"/>
+                </MultiDataTrigger>
                 <Trigger Property="IsEnabled" Value="False">
                     <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.neutral}"/>
-                    <Setter TargetName="Face" Property="TextElement.Foreground" Value="{DynamicResource display.disabled}"/>
+                    <Setter TargetName="Feedback" Property="Background" Value="Transparent"/>
+                    <Setter TargetName="Feedback" Property="TextElement.Foreground" Value="{DynamicResource display.disabled}"/>
                 </Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -82,6 +100,7 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="WorkspaceAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource {x:Static SystemParameters.FocusVisualStyleKey}}"/>
             <Setter Property="Template" Value="{StaticResource CommandFace}"/>
             <Setter Property="Padding" Value="{DynamicResource tab_padding_h_horizontal}"/>
             <Setter Property="BorderThickness" Value="1"/>
@@ -132,6 +151,7 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="WorkspaceTab" TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource {x:Static SystemParameters.FocusVisualStyleKey}}"/>
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
             <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
@@ -148,9 +168,6 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.hover}"/>
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.tabSelected}"/>
@@ -262,6 +279,7 @@
                         <ControlTemplate TargetType="ToolBar">
                             <DockPanel Background="Transparent">
                                 <ToggleButton x:Name="MoreCategories" DockPanel.Dock="Right" Visibility="Collapsed"
+                                              FocusVisualStyle="{DynamicResource {x:Static SystemParameters.FocusVisualStyleKey}}"
                                               ClickMode="Press" Height="{DynamicResource toolbar_button_height}"
                                               Padding="0" Foreground="{DynamicResource workspace.body}"
                                               Template="{StaticResource CommandFace}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
@@ -300,11 +318,28 @@
                 <views:LayoutCommands x:Name="LayoutButtons" Grid.Column="1" VerticalAlignment="Center"/>
             </Grid>
         </Border>
-        <StatusBar DockPanel.Dock="Bottom" Height="{DynamicResource status_height}" MinHeight="0" Background="{DynamicResource display.surface}"
+        <StatusBar DockPanel.Dock="Bottom" Height="{DynamicResource status_height}" MinHeight="0"
                    Padding="{DynamicResource toolbar_padding_h_horizontal}" BorderThickness="0,1,0,0"
-                   BorderBrush="{DynamicResource workspace.separator}" Foreground="{DynamicResource workspace.secondary}"
+                   Foreground="{DynamicResource workspace.secondary}"
                    FontSize="{DynamicResource font_status}" AutomationProperties.AutomationId="shell.status"
                    AutomationProperties.Name="{DynamicResource shell.layout_status}">
+            <StatusBar.Style>
+                <Style TargetType="StatusBar" BasedOn="{StaticResource {x:Type StatusBar}}">
+                    <Setter Property="Background" Value="{DynamicResource display.surface}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource workspace.separator}"/>
+                    <Style.Triggers>
+                        <!-- Empty Objects and draft pages keep the row without a divider. -->
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Text, ElementName=SqlSummary}" Value=""/>
+                                <Condition Binding="{Binding Text, ElementName=LastRefresh}" Value=""/>
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Background" Value="{DynamicResource display.background}"/>
+                            <Setter Property="BorderBrush" Value="Transparent"/>
+                        </MultiDataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StatusBar.Style>
             <StatusBar.ItemContainerStyle>
                 <Style TargetType="StatusBarItem" BasedOn="{StaticResource {x:Type StatusBarItem}}">
                     <Setter Property="Padding" Value="0"/>

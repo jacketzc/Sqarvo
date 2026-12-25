@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Sqarvo.Core.Editor;
+using Sqarvo.Core.Layout;
 using Sqarvo.Core.Workspace;
 using Sqarvo.Desktop.Browser;
 using Sqarvo.Desktop.Display;
@@ -29,6 +30,65 @@ internal static class ShellChecks
         internal TaskCompletionSource<Action> Posted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override void Post(SendOrPostCallback callback, object? state) =>
             Posted.SetResult(() => callback(state));
+    }
+
+    // shell.layout — observe saved choices, never rendered dimensions. Native pointer
+    // capture and drag preview require a desktop. Supply the column change that WPF
+    // normally applies just before the shell receives DragCompleted.
+    private static void CheckSplitters(FrameworkElement panes, DisplayService display)
+    {
+        var preferences = panes.GetType().GetProperty("Preferences", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        PanelPreferences Saved() => (PanelPreferences)preferences.GetValue(panes)!;
+        var left = (GridSplitter)panes.FindName("NavigationSplitter");
+        var right = (GridSplitter)panes.FindName("InspectorSplitter");
+        var initial = Saved();
+        void Adjust(GridSplitter handle, Key key)
+        {
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            handle.RaiseEvent(args);
+            if (!args.Handled) throw new InvalidOperationException("Splitter ignored " + key);
+        }
+        void Reset(GridSplitter handle)
+        {
+            var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = Control.MouseDoubleClickEvent };
+            handle.RaiseEvent(args);
+            if (!args.Handled) throw new InvalidOperationException("Splitter ignored double click");
+        }
+        foreach (var handle in new[] { left, right })
+        {
+            var label = handle == left ? "shell.layout_navigation" : "shell.layout_inspector";
+            if (!handle.Focusable || !handle.IsTabStop || !handle.IsEnabled || handle.Visibility != Visibility.Visible ||
+                AutomationProperties.GetName(handle) != display.Text(label))
+                throw new InvalidOperationException("Inaccessible splitter " + label);
+            Adjust(handle, Key.Left);
+            var afterLeft = Saved();
+            Adjust(handle, Key.Right);
+            var afterRight = Saved();
+            if (handle == left ? !(afterLeft.NavigationWidth < afterRight.NavigationWidth) :
+                !(afterLeft.InspectorWidth > afterRight.InspectorWidth))
+                throw new InvalidOperationException("Splitter direction " + label);
+            var pane = (ColumnDefinition)panes.FindName(handle == left ? "LeftPane" : "RightPane");
+            var delta = handle == left ? -handle.KeyboardIncrement : handle.KeyboardIncrement;
+            var preview = new GridLength(pane.Width.Value - handle.KeyboardIncrement);
+            pane.Width = preview;
+            handle.RaiseEvent(new DragCompletedEventArgs(delta, 0, true));
+            if (Saved() != afterRight) throw new InvalidOperationException("Cancelled drag changed preferences");
+            pane.Width = preview;
+            handle.RaiseEvent(new DragCompletedEventArgs(delta, 0, false));
+            var dragged = Saved();
+            if (handle == left ? !(dragged.NavigationWidth < afterRight.NavigationWidth) :
+                !(dragged.InspectorWidth < afterRight.InspectorWidth))
+                throw new InvalidOperationException("Drag did not update the selected side " + label);
+        }
+        var both = Saved();
+        Reset(left);
+        if (Saved() != (initial with { InspectorWidth = both.InspectorWidth }))
+            throw new InvalidOperationException("Navigation reset affected Inspector");
+        Reset(right);
+        if (Saved() != initial) throw new InvalidOperationException("Inspector reset");
+        Console.WriteLine("PASS splitter keys, simulated drag completion and cancellation, independent double-click resets and UIA names");
     }
 
     // Use production command bindings without opening a native menu or creating an HWND.
@@ -68,11 +128,13 @@ internal static class ShellChecks
         var panes = (FrameworkElement)window.FindName("Panes");
         var navigation = (FrameworkElement)panes.FindName("Navigation");
         var inspector = (FrameworkElement)panes.FindName("Inspector");
+        CheckSplitters(panes, display);
         // shell.layout, shell.toolbar.layout — the panel allocation and saved choice can differ.
         ToggleButton Switch(string name) => (ToggleButton)layouts.FindName(name);
         void CheckLayout(bool focused, string? folded = null)
         {
-            if (Switch("FocusMode").IsChecked != focused)
+            if (Switch("FocusMode").IsChecked != focused ||
+                AutomationProperties.GetName(Switch("FocusMode")) != display.Text("shell.layout_focus"))
                 throw new InvalidOperationException("Incorrect focus mode state");
             foreach (var (name, pane, label) in new[]
             {
@@ -81,9 +143,11 @@ internal static class ShellChecks
             })
             {
                 var button = Switch(name);
+                var splitter = (GridSplitter)panes.FindName(pane.Name + "Splitter");
                 var help = display.Text(focused ? "shell.layout_exit_focus" :
                     folded == name ? "shell.layout_space" : label);
-                if (button.IsChecked != (pane.Visibility == Visibility.Visible) ||
+                if (splitter.Visibility != pane.Visibility || AutomationProperties.GetName(splitter) != display.Text(label) ||
+                    button.IsChecked != (pane.Visibility == Visibility.Visible) ||
                     AutomationProperties.GetName(button) != display.Text(label) ||
                     !Equals(button.ToolTip, help) || AutomationProperties.GetHelpText(button) != help)
                     throw new InvalidOperationException("Layout toggle state or explanation " + name);
@@ -100,6 +164,9 @@ internal static class ShellChecks
         if (navigation.Visibility != Visibility.Collapsed || inspector.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Enter focus mode");
         CheckLayout(true);
+        display.SetLanguage("zh");
+        CheckLayout(true);
+        display.SetLanguage(initial);
         Toggle("FocusMode");
         CheckLayout(false);
         foreach (var name in new[] { "Navigation", "Information" })
@@ -153,9 +220,27 @@ internal static class ShellChecks
         if (more.ContextMenu.Items.OfType<MenuItem>().Count() != 2 ||
             more.ContextMenu.Items.OfType<MenuItem>().Any(item => string.IsNullOrEmpty(AutomationProperties.GetName(item))))
             throw new InvalidOperationException("Navigation menu");
-        if (AutomationProperties.GetName(create) != "New Query" ||
-            AutomationProperties.GetName(Command("shell.toolbar.connect")) != "Connect")
-            throw new InvalidOperationException("Toolbar command names");
+        // Allow the initial Title binding to resolve without showing the window.
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+        // shell.title, shell.toolbar, shell.toolbar.tables, shell.toolbar.views, shell.toolbar.triggers
+        void CheckCaptions()
+        {
+            if (window.Title != "Sqarvo" || window.Icon == null)
+                throw new InvalidOperationException($"Native title '{window.Title}', icon present={window.Icon != null}");
+            var zh = display.Language == "zh";
+            if (AutomationProperties.GetName(create) != (zh ? "新建查询" : "New Query") ||
+                AutomationProperties.GetName(Command("shell.toolbar.connect")) != (zh ? "连接" : "Connect"))
+                throw new InvalidOperationException("Toolbar command names");
+            foreach (var caption in new[] { "Tables", "Views", "Functions", "Procedures", "Triggers" })
+            {
+                var suffix = caption.ToLowerInvariant();
+                var button = Command("shell.toolbar." + suffix);
+                if (display.Text("shell.kind_" + suffix) != caption || !Equals(button.Content, caption) ||
+                    AutomationProperties.GetName(button) != caption || !button.Focusable)
+                    throw new InvalidOperationException("Toolbar category " + caption);
+            }
+        }
+        CheckCaptions();
         tabs.ApplyTemplate();
         var add = (Button)tabs.Template.FindName("AddQuery", tabs);
         // shell.toolbar.target, shell.toolbar.new_query, tabs.strip.new, shell.menu.new_tab
@@ -169,9 +254,32 @@ internal static class ShellChecks
             throw new InvalidOperationException("Unexpected global target row");
         // status_bar.row2 remains separate from shell.toolbar.target on the active page.
         var statusBar = ((DockPanel)window.Content).Children.OfType<StatusBar>().Single();
-        if (AutomationProperties.GetAutomationId(statusBar) != "shell.status" ||
-            AutomationProperties.GetName(statusBar) != display.Text("shell.layout_status"))
-            throw new InvalidOperationException("Missing workspace status bar identity");
+        // status_bar.row2.sql, status_bar.row2.last_refresh — synthetic slot values only.
+        var sql = (TextBlock)window.FindName("SqlSummary");
+        var lastRefresh = (TextBlock)window.FindName("LastRefresh");
+        void CheckStatus(string summary = "", string time = "")
+        {
+            if (statusBar.Visibility != Visibility.Visible || statusBar.Items.Count != 2 ||
+                AutomationProperties.GetAutomationId(statusBar) != "shell.status" ||
+                AutomationProperties.GetName(statusBar) != display.Text("shell.layout_status"))
+                throw new InvalidOperationException("Status row lost its identity");
+            foreach (var (slot, expected) in new[] { (sql, summary), (lastRefresh, time) })
+            {
+                var item = statusBar.Items.OfType<StatusBarItem>().Single(i => i.Content == slot);
+                if (slot.Text != expected || item.Visibility != (expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible))
+                    throw new InvalidOperationException("Unexpected status slot " + slot.Name);
+            }
+        }
+        statusBar.Measure((Size)window.FindResource("layout_reference_window"));
+        CheckStatus();
+        sql.SetCurrentValue(TextBlock.TextProperty, "SELECT 1");
+        CheckStatus("SELECT 1");
+        lastRefresh.SetCurrentValue(TextBlock.TextProperty, "12:34");
+        CheckStatus("SELECT 1", "12:34");
+        sql.SetCurrentValue(TextBlock.TextProperty, "");
+        CheckStatus("", "12:34");
+        lastRefresh.SetCurrentValue(TextBlock.TextProperty, "");
+        CheckStatus();
         var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
         var request = type.GetMethod("RequestDraft", flags)!;
         Task Category(MetadataKind kind, Func<string, bool> confirm) =>
@@ -208,8 +316,9 @@ internal static class ShellChecks
         }
         void CheckHint(bool visible, params string[] parts)
         {
+            CheckStatus();
             var hint = LocalHint();
-            if (statusBar.Visibility != Visibility.Visible || statusBar.Items.OfType<StatusBarItem>()
+            if (statusBar.Items.OfType<StatusBarItem>()
                 .Any(item => item.Content is TextBlock text && AutomationProperties.GetAutomationId(text) == "shell.toolbar.target"))
                 throw new InvalidOperationException("Page target displaced the workspace status bar");
             var path = tabs.SelectedIndex == 0 &&
@@ -287,6 +396,8 @@ internal static class ShellChecks
         Console.WriteLine("PASS tab press recovery, selection and dirty draft after six cancellation paths");
         display.SetTheme("light");
         display.SetLanguage("zh");
+        CheckCaptions();
+        CheckStatus();
         if (tabs.Items.Count != 2 || tabs.SelectedIndex != 1 ||
             AutomationProperties.GetName((TabItem)tabs.Items[1]) != "查询 1")
             throw new InvalidOperationException("Localized independent draft");
@@ -294,6 +405,7 @@ internal static class ShellChecks
             throw new InvalidOperationException("Theme change lost draft state");
         var list = (ContextMenu)type.GetMethod("BuildTabList", flags)!.Invoke(window, null)!;
         ((MenuItem)list.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        CheckStatus();
         if (tabs.SelectedIndex != 0 || tabs.Items.Count != 2 ||
             tabs.SelectedItem is not TabItem { Header: Viewbox } pinned ||
             AutomationProperties.GetName(pinned) != "Objects" || AutomationProperties.GetAutomationId(pinned) != "objects.page")
@@ -305,6 +417,8 @@ internal static class ShellChecks
             throw new InvalidOperationException("Draft undo after returning to the tab");
         tabs.SelectedItem = tabs.Items[0];
         display.SetLanguage("en");
+        CheckCaptions();
+        CheckStatus();
         Console.WriteLine("PASS shell toolbar, navigation menu, status bar, pinned Objects, tab list, selection and undo across language and theme");
 
         // No client, store or database. The reader only has Host's in-memory RPC replies.
@@ -371,6 +485,18 @@ internal static class ShellChecks
         }
         var tree = NavigationTree();
         var catalog = tree.Items.OfType<TreeViewItem>().Single();
+        // object_tree.tree and shell.toolbar use the same fixed category names in both languages.
+        void CheckGroups()
+        {
+            foreach (var kind in new[] { "tables", "views", "triggers" })
+            {
+                var group = catalog.Items.OfType<TreeViewItem>().Single(item =>
+                    AutomationProperties.GetAutomationId(item) == "object_tree.tree.row.group." + kind);
+                if (AutomationProperties.GetName(group) != AutomationProperties.GetName(Command("shell.toolbar." + kind)))
+                    throw new InvalidOperationException("Tree and toolbar disagree on " + kind);
+            }
+        }
+        CheckGroups();
         var tables = catalog.Items.OfType<TreeViewItem>().First();
         tables.IsSelected = true;
         if (tree.SelectedItem != tables) throw new InvalidOperationException("Select Tables");
@@ -442,6 +568,7 @@ internal static class ShellChecks
         filter.Text = "v_f";
         search.Text = "no-match";
         display.SetLanguage("zh");
+        CheckGroups();
         if (status.Text != display.Text("object_tree.search_local_empty") || filter.Text != "v_f" ||
             Host.Find(sidebar, "object_tree.search.box") != search || !tables.IsSelected)
             throw new InvalidOperationException("Local search changed Objects, selection or search ownership");

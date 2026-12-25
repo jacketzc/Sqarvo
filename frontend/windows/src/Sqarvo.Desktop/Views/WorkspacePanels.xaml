@@ -4,6 +4,13 @@
     AutomationProperties.AutomationId="shell.layout"
     AutomationProperties.Name="{DynamicResource shell.layout_workspace}">
     <UserControl.Resources>
+        <!-- The entire panel_handle column remains the native drag and reset target. -->
+        <ControlTemplate x:Key="PanelHandle" TargetType="GridSplitter">
+            <Grid Background="{DynamicResource display.background}">
+                <Border Width="1" HorizontalAlignment="Center" SnapsToDevicePixels="True"
+                        Background="{DynamicResource workspace.separator}" IsHitTestVisible="False"/>
+            </Grid>
+        </ControlTemplate>
         <!-- Paint the entire column even when its content is empty or shorter than the pane. -->
         <ControlTemplate x:Key="PaneSurface" TargetType="ContentControl">
             <Border Background="{TemplateBinding Background}">
@@ -25,6 +32,8 @@
             Foreground="{DynamicResource workspace.body}"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}" />
         <GridSplitter Grid.Column="1" x:Name="NavigationSplitter"
+            Template="{StaticResource PanelHandle}"
+            FocusVisualStyle="{DynamicResource {x:Static SystemParameters.FocusVisualStyleKey}}"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}"
             ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch"
             ShowsPreview="True" DragCompleted="FinishDrag" MouseDoubleClick="ResetWidth" PreviewKeyDown="ResizeKey" />
@@ -32,6 +41,8 @@
             Template="{StaticResource PaneSurface}" Background="{DynamicResource display.background}"
             Foreground="{DynamicResource workspace.body}" VerticalContentAlignment="Stretch" />
         <GridSplitter Grid.Column="3" x:Name="InspectorSplitter"
+            Template="{StaticResource PanelHandle}"
+            FocusVisualStyle="{DynamicResource {x:Static SystemParameters.FocusVisualStyleKey}}"
             AutomationProperties.Name="{DynamicResource shell.layout_inspector}"
             ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch"
             ShowsPreview="True" DragCompleted="FinishDrag" MouseDoubleClick="ResetWidth" PreviewKeyDown="ResizeKey" />
