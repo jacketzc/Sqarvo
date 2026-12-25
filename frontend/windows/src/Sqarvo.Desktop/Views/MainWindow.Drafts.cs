@@ -33,11 +33,30 @@ public partial class MainWindow
     public static RoutedUICommand NewQuery { get; } = new();
 
     // TabItem has no IsPressed property. Leave capture, selection and focus to WPF.
-    private void PressTab(object sender, MouseButtonEventArgs e) =>
-        ((Border)sender).SetResourceReference(Border.BackgroundProperty, "workspace.pressed");
+    private Border? pressedTabFace;
 
-    private void ReleaseTab(object sender, MouseEventArgs e) =>
-        ((Border)sender).ClearValue(Border.BackgroundProperty);
+    private void PressTab(object sender, MouseButtonEventArgs e)
+    {
+        CancelTabPress();
+        pressedTabFace = (Border)sender;
+        pressedTabFace.IsEnabledChanged += TabEnabledChanged;
+        pressedTabFace.Tag = "Pressed";
+    }
+
+    private void ReleaseTab(object sender, RoutedEventArgs e)
+    {
+        if (sender == pressedTabFace) CancelTabPress();
+    }
+
+    private void TabEnabledChanged(object sender, DependencyPropertyChangedEventArgs e) => CancelTabPress();
+
+    private void CancelTabPress()
+    {
+        if (pressedTabFace is not { } face) return;
+        pressedTabFace = null;
+        face.IsEnabledChanged -= TabEnabledChanged;
+        face.ClearValue(TagProperty);
+    }
 
     private ContextMenu BuildTabList()
     {
@@ -67,6 +86,8 @@ public partial class MainWindow
     private void SetupDrafts()
     {
         pages.Online(Guid.NewGuid());
+        Deactivated += (_, _) => CancelTabPress();
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) CancelTabPress(); };
         tabs.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "WorkspaceTab");
         objects.Tag = pages.Objects;
         // Disconnect can replace the empty page after the selection notification.
@@ -202,8 +223,8 @@ public partial class MainWindow
         {
             bool dirty = editor.HasText;
             icon.SetResourceReference(ContentProperty, dirty ? "tab.unsaved" : "tab.query");
-            if (dirty) icon.SetResourceReference(ForegroundProperty, "display.dirty");
-            else icon.ClearValue(ForegroundProperty);
+            if (dirty) icon.SetResourceReference(StyleProperty, "DirtyTabIcon");
+            else icon.ClearValue(StyleProperty);
             if (dirty) tab.SetResourceReference(AutomationProperties.ItemStatusProperty, "tabs.tab_unsaved");
             else tab.ClearValue(AutomationProperties.ItemStatusProperty);
         };

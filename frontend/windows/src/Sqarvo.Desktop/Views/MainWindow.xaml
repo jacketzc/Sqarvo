@@ -122,6 +122,15 @@
                 </MultiTrigger>
             </ControlTemplate.Triggers>
         </ControlTemplate>
+        <!-- High contrast keeps the unsaved glyph and inherits the tab's paired foreground. -->
+        <Style x:Key="DirtyTabIcon" TargetType="ContentControl">
+            <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource display.dirty}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="WorkspaceTab" TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
@@ -132,7 +141,8 @@
                         <Border x:Name="Face" BorderThickness="1" Padding="{DynamicResource tab_padding_h_horizontal}"
                                 Margin="{DynamicResource gap_xxs_end}" Background="Transparent"
                                 CornerRadius="{DynamicResource tab_radius_corners}"
-                                MouseLeftButtonDown="PressTab" PreviewMouseLeftButtonUp="ReleaseTab" MouseLeave="ReleaseTab">
+                                MouseLeftButtonDown="PressTab" PreviewMouseLeftButtonUp="ReleaseTab"
+                                MouseLeave="ReleaseTab" LostMouseCapture="ReleaseTab" Unloaded="ReleaseTab">
                             <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -144,6 +154,10 @@
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.tabSelected}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
+                            </Trigger>
+                            <Trigger SourceName="Face" Property="Tag" Value="Pressed">
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.pressed}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">

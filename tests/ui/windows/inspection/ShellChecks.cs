@@ -242,6 +242,23 @@ internal static class ShellChecks
         await editor.PasteAsync("select 1");
         editor.Select(0, 6);
         var selection = editor.Position;
+        // tabs.strip.tab.query — header feedback must leave capture and the draft to WPF.
+        draft.ApplyTemplate();
+        var header = (FrameworkElement)draft.Header;
+        MouseButtonEventArgs LeftButton(RoutedEvent action) =>
+            new(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = action };
+        foreach (var end in new MouseEventArgs[]
+        {
+            LeftButton(Mouse.PreviewMouseUpEvent),
+            new(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.LostMouseCaptureEvent }
+        })
+        {
+            header.RaiseEvent(LeftButton(Mouse.MouseDownEvent));
+            header.RaiseEvent(end);
+            if (draft.IsMouseCaptureWithin || !draft.IsSelected || tabs.Items.Count != 2 ||
+                !editor.IsCurrent(selection) || string.IsNullOrEmpty(AutomationProperties.GetItemStatus(draft)))
+                throw new InvalidOperationException("Draft changed after tab press and " + end.RoutedEvent.Name);
+        }
         display.SetTheme("light");
         display.SetLanguage("zh");
         if (tabs.Items.Count != 2 || tabs.SelectedIndex != 1 ||
