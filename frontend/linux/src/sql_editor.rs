@@ -39,34 +39,6 @@ thread_local! {
     };
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// tabs.query.editor.status — switching sessions updates the reported SQL dialect.
-    #[test]
-    #[ignore = "requires the isolated GTK display"]
-    fn sql_dialect_status_tracks_the_bound_driver() {
-        adw::init().expect("isolated GTK display");
-        let editor = SqlEditor::new(EditorMode::Query);
-        for (driver, label) in [
-            ("mysql", "MySQL"),
-            ("postgresql", "PostgreSQL"),
-            ("sqlserver", "SQL Server"),
-            ("sqlite", "SQLite"),
-        ] {
-            editor.set_dialect(Some(driver));
-            assert_eq!(editor.dialect.label(), label);
-            assert_eq!(editor.dialect_id(), driver);
-        }
-        editor.set_dialect(None);
-        assert_eq!(
-            editor.dialect.label(),
-            l10n::t("tabs.query_editor_dialect_generic")
-        );
-    }
-}
-
 /// Capabilities for query, view definition and read-only editors.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorMode {
@@ -806,4 +778,32 @@ fn toggle_line_comments(buffer: &gtk::TextBuffer, requires_space: bool) {
         }
     }
     buffer.end_user_action();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tabs.query.editor.status — switching sessions updates the reported SQL dialect.
+    #[test]
+    #[ignore = "requires the isolated GTK display"]
+    fn sql_dialect_status_tracks_the_bound_driver() {
+        adw::init().expect("isolated GTK display");
+        let editor = SqlEditor::new(EditorMode::Query);
+        for (driver, label) in [
+            ("mysql", "MySQL"),
+            ("postgresql", "PostgreSQL"),
+            ("sqlserver", "SQL Server"),
+            ("sqlite", "SQLite"),
+        ] {
+            editor.set_dialect(Some(driver));
+            assert_eq!(editor.dialect.label(), label);
+            assert_eq!(editor.dialect_id(), driver);
+        }
+        editor.set_dialect(None);
+        assert_eq!(
+            editor.dialect.label(),
+            l10n::t("tabs.query_editor_dialect_generic")
+        );
+    }
 }
