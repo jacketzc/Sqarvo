@@ -242,7 +242,7 @@ evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_
 
 [[component]]
 id = "objects_page.table"
-platform_notes.windows = "原生 DataGrid 保留虚拟化与整行多选。行号、图标、名称和类型共享品牌柔色选中背景与配套前景，悬停和失焦保留选中。键盘焦点提示作用于行，高对比度使用系统高亮色对。单击预览不切换浏览范围。"
+platform_notes.windows = "原生 DataGrid 保留虚拟化与整行多选。行号、图标、名称和类型共享品牌柔色选中背景与配套前景，悬停和失焦保留选中。鼠标选中不加单元格框，键盘焦点在行内叠加提示。高对比度使用系统高亮色对。单击预览不切换浏览范围。"
 parent = "objects_page"
 display_name = "三列表格（行号 · 表名 · 类型）"
 platform_notes.linux = "PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。"

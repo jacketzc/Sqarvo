@@ -42,7 +42,7 @@ evidence = "隔离 UI test_window_local_sort_and_cancellation、test_sort_during
 
 [[component]]
 id = "tabs.strip"
-platform_notes.windows = "WPF 固定 Objects 图标，草稿编辑后显示未保存标记。标签列表切回已有实例，新建按钮与主工具栏、文件菜单共用查询草稿命令。"
+platform_notes.windows = "WPF 固定 Objects 图标，草稿编辑后显示未保存标记。活动标签使用 workspace.tabSelected，悬停保留选中提示。标签列表切回已有实例，新建按钮与主工具栏、文件菜单共用查询草稿命令。"
 parent = "tabs"
 display_name = "标签条容器"
 kind = "container"

@@ -175,7 +175,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.pane_switch"
 parent = "inspector"
-platform_notes.windows = "WPF 互斥按钮使用 brand.pane 与 brand.onPane，高对比模式加系统色描边。下钻字段时隐藏，返回复用原信息页。"
+platform_notes.windows = "WPF 等宽互斥按钮在 workspace.segmentTrack 上使用 workspace.segmentSelected 和 workspace.onSelected，高对比度使用系统高亮色对。下钻字段时隐藏，返回复用原信息页。"
 display_name = "信息／DDL 切换条"
 kind = "container"
 status = "active"
@@ -243,7 +243,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 
 [[component]]
 id = "inspector.object.info"
 parent = "inspector.object"
-platform_notes.windows = "只有当前对象的有效注释等已知事实才显示基本信息。表与视图不显示驱动，字段数来自 GetColumns。列默认展开，结构组默认折叠。使用项目原件箭头，组头和字段共用数量与类型的右边缘。"
+platform_notes.windows = "只有当前对象的有效注释等已知事实才显示基本信息。表与视图不显示驱动，字段数来自 GetColumns。列默认展开，结构组默认折叠。组头和字段使用同一箭头槽及项目原件，数量与类型右对齐。路径、类型、数量和箭头使用 workspace.secondary。"
 display_name = "对象信息分组"
 kind = "container"
 status = "active"
