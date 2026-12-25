@@ -95,10 +95,15 @@ internal static class BrowserControls
         Check(rows.Items.Count == 1, "restore loaded objects");
         var search = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
             .Children.OfType<TextBox>().Single();
+        // Each search box needs a live, independently parented instance of action.search.
+        FrameworkElement? previousSymbol = null;
         foreach (var box in new[] { search, filter })
         {
             box.ApplyTemplate();
-            var icon = (FrameworkElement)box.Template.FindName("SearchIcon", box);
+            var icon = (ContentPresenter)box.Template.FindName("SearchIcon", box);
+            Check(icon.Content is FrameworkElement symbol && !ReferenceEquals(symbol, previousSymbol),
+                "navigation and Objects each resolve their own search symbol");
+            previousSymbol = icon.Content as FrameworkElement;
             Check(!icon.IsHitTestVisible && !icon.Focusable && !KeyboardNavigation.GetIsTabStop(icon),
                 "search decoration leaves clicks and keyboard navigation to the editor");
             var hint = (TextBlock)box.Template.FindName("Hint", box);
@@ -713,8 +718,10 @@ internal static class BrowserControls
         var enter = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Enter)
             { RoutedEvent = Keyboard.PreviewKeyDownEvent };
         main.RaiseEvent(enter);
-        Check(enter.Handled && history.Last() == mainId && browser.ActiveKind == MetadataKind.Table,
-            "Enter reactivates selected catalog");
+        Check(enter.Handled, $"Enter reaches selected catalog (selected={tree.SelectedItem == main}, " +
+            $"visible={main.Visibility}, filtersEmpty={search.Text.Length == 0 && filter.Text.Length == 0})");
+        Check(history.Last() == mainId, "Enter restores the catalog preview identity");
+        Check(browser.ActiveKind == MetadataKind.Table, $"Enter reactivates Tables (actual={browser.ActiveKind})");
         await Wait(() => rows.Items.Count == 1);
 
         var root = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
