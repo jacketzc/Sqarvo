@@ -890,7 +890,7 @@ kind `container` · status `active` · parent `dialogs`
 - 样式：槽位 `dialogs`；尺寸 `gap_md`、`gap_page`
 - 无障碍：可访问名「新建连接 / 编辑连接」；Tab Enter 触发当前对话框的默认保存动作
 - 原生控件：gtk:AdwDialog + AdwPreferencesPage
-- 同步：Linux done（隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。）
+- 同步：Linux done（隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。application_id_tests 核对原生版与 Snap 的单实例标识及 QA 覆盖。）
 - 实现备注：宽度 560 是代码常量，未进 metrics（P1 补齐）。新建和编辑各用自己的标题与保存动作。编辑已有档案时保留 UUID；编辑保存仅更新档案，不发起连接。标题栏左侧只有「取消」；主体是「连接参数」表单 + 凭据说明两块；底部是状态行与两个提交按钮。表单映射集中在 driver_form。服务器型驱动复用同一组输入行，SQLite 使用已有的文件表单。系统凭据库不可用或密码写入失败时如实报错，不回退明文保存；对话框只收集输入与展示结果，RPC 在 worker 线程执行。
 
 | 触发 | 前置状态与可用性 | 结果（含文案/错误/取消） | 源码依据 |
@@ -898,7 +898,7 @@ kind `container` · status `active` · parent `dialogs`
 | load | 后端已握手（未握手时工具条「连接」与菜单项禁用；动作本身也直接返回，只记日志「后端尚未连接，忽略「新建连接」」，不发任何请求） | 打开「新建连接」。驱动下拉只列出后端已注册且有连接表单的驱动，默认选中 MariaDB（存在时）；副标题显示当前驱动或「未选择驱动」。已打开时将其前置。 | `src/ui.rs::open_connection_dialog_for、src/dialog.rs::ConnectionDialog::build` |
 | load | 从对象树右键「编辑连接…」进入，或按保存凭据连接时发现缺密码 | 打开「编辑连接」并预填已保存的非敏感字段。文件型驱动无需凭据。服务器档案先显示空密码行；提交时，仅当驱动、主机、端口、数据库和用户名都与档案一致才复用保存的凭据。用户可测试连接或保存档案，保存编辑只更新档案。 | `src/dialog.rs::ConnectionDialog::apply_saved、src/ui.rs::submit` |
 | load | 从对象树 / 启动态按保存的凭据连接时凭据缺失（配置里没有引用，或后端回 credential.not_found） | 打开预填对话框，状态行写「这条连接缺少密码，请编辑后重试（<原因>）」。引用缺失时先验证配置并跳过连接请求；引用已失效时显示本次连接返回的 credential.not_found | `src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_credentials` |
-| load | 对象树拖放或文件管理器打开单个本地 SQLite 文件 | 已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。 | `src/ui/sqlite_file_open.rs` |
+| load | 对象树拖放或文件管理器打开单个本地 SQLite 文件 | 从文件管理器打开时，Linux 原生版与 Snap 各自复用本版实例，连接对话框只在所选版本中预填。已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。 | `src/main.rs::desktop_application_id、src/ui/sqlite_file_open.rs` |
 
 ### `dialogs.connection.header` 标题与副标题
 

@@ -35,7 +35,8 @@ mkdir -p "$root"/{meta/gui,gnome-platform/usr/libexec/glycin-loaders,gpu-2604}
 tar -xzf "$archive" --strip-components=1 -C "$root"
 sed "s/@VERSION@/$version/" "$here/snap.yaml.in" > "$root/meta/snap.yaml"
 cp "$root/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.svg" "$root/meta/gui/icon.svg"
-sed -e '/^TryExec=/d' -e 's/^Exec=.*/Exec=sqarvo %F/' \
+cp "$root/meta/gui/icon.svg" "$root/share/icons/hicolor/scalable/apps/io.sqarvo.Sqarvo.Snap.svg"
+sed -e '/^StartupWMClass=/s/=.*/=io.sqarvo.Sqarvo.Snap/' -e '/^TryExec=/d' -e 's/^Exec=.*/Exec=sqarvo %F/' \
     -e 's|^Icon=.*|Icon=${SNAP}/meta/gui/icon.svg|' \
     "$root/share/applications/io.sqarvo.Sqarvo.desktop" > "$root/meta/gui/sqarvo.desktop"
 cat > "$root/bin/launch" <<'LAUNCH'

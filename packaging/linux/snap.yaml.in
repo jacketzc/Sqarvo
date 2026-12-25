@@ -29,7 +29,7 @@ slots:
   application:
     interface: dbus
     bus: session
-    name: io.sqarvo.Sqarvo
+    name: io.sqarvo.Sqarvo.Snap
 apps:
   sqarvo:
     command: bin/launch

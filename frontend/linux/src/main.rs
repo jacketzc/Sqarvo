@@ -61,6 +61,22 @@ use adw::prelude::*;
 
 const BUILD_VERSION: &str = env!("SQARVO_BUILD_VERSION");
 
+// 同一桌面总线上的文件打开请求只转发给同一发行形式。QA 可显式指定独立实例。
+fn desktop_application_id(
+    snap_name: Option<&str>,
+    qa: bool,
+    override_id: Option<String>,
+) -> String {
+    if let Some(id) = override_id.filter(|id| qa && !id.trim().is_empty()) {
+        return id;
+    }
+    match snap_name {
+        Some("sqarvo") => "io.sqarvo.Sqarvo.Snap",
+        _ => "io.sqarvo.Sqarvo",
+    }
+    .to_owned()
+}
+
 fn main() -> adw::glib::ExitCode {
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -93,19 +109,14 @@ fn main() -> adw::glib::ExitCode {
     // 再建 app / 注册，产品正常启动路径不经过这一步。
     wait_for_restart_handoff();
 
-    // 验收要与用户**正在运行**的实例共存：GApplication 按 application-id 做单实例转发，
-    // 同 id 的第二个进程会把激活转给用户那个窗口然后立刻以 0 退出（日志空白、无截图）。
-    // `SQARVO_QA_APP_ID` 只在 QA 参数启用时生效，产品默认 id 不变。
-    let app_id = if qa::enabled() {
-        std::env::var("SQARVO_QA_APP_ID")
-            .ok()
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| "io.sqarvo.Sqarvo".to_owned())
-    } else {
-        "io.sqarvo.Sqarvo".to_owned()
-    };
+    let app_id = desktop_application_id(
+        std::env::var("SNAP_NAME").ok().as_deref(),
+        qa::enabled(),
+        std::env::var("SQARVO_QA_APP_ID").ok(),
+    );
     let app = adw::Application::builder()
         .application_id(app_id)
+        .resource_base_path("/io/sqarvo/Sqarvo")
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
@@ -455,6 +466,35 @@ fn quit_app(app: &adw::Application) {
         None => {
             eprintln!("[app] 退出请求：没有窗口，直接退出");
             app.quit();
+        }
+    }
+}
+
+#[cfg(test)]
+mod application_id_tests {
+    use super::desktop_application_id;
+
+    #[test]
+    fn only_the_sqarvo_snap_has_a_separate_single_instance() {
+        for name in [None, Some("other")] {
+            assert_eq!(
+                desktop_application_id(name, false, Some("io.test.Override".into())),
+                "io.sqarvo.Sqarvo"
+            );
+        }
+        assert_eq!(
+            desktop_application_id(Some("sqarvo"), false, None),
+            "io.sqarvo.Sqarvo.Snap"
+        );
+        assert_eq!(
+            desktop_application_id(Some("sqarvo"), true, Some(" ".into())),
+            "io.sqarvo.Sqarvo.Snap"
+        );
+        for name in [None, Some("sqarvo")] {
+            assert_eq!(
+                desktop_application_id(name, true, Some("io.test.Override".into())),
+                "io.test.Override"
+            );
         }
     }
 }
