@@ -188,6 +188,16 @@ public sealed partial class InspectorView : UserControl, IDisposable
         ShowCurrentPage();
     }
 
+    private static void SetReadMessage(TextBlock label, string key, string? code)
+    {
+        // Keep failures at full system contrast. Loading, empty and paging notes use ReadStatus.
+        if (code != null || key.StartsWith("data_page.err_", StringComparison.Ordinal))
+            label.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
+        else
+            label.ClearValue(TextBlock.ForegroundProperty);
+        label.SetResourceReference(TagProperty, key);
+    }
+
     private void SetStatus(string? key, string? code = null)
     {
         Status.Visibility = Show(key != null);
@@ -198,7 +208,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             Status.ClearValue(TextBlock.TextProperty);
             return;
         }
-        Status.SetResourceReference(TagProperty, key);
+        SetReadMessage(Status, key, code);
         var message = new MultiBinding { StringFormat = code == null ? "{0}" : "{0}（" + code + "）" };
         message.Bindings.Add(new Binding(nameof(Tag)) { Source = Status });
         if (field != null && key != "inspector.info_loading" && session.Columns == null)
@@ -296,7 +306,14 @@ public sealed partial class InspectorView : UserControl, IDisposable
         var title = new DockPanel();
         if (target.Kind != MetadataKind.Other)
         {
-            var icon = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
+            var icon = new ContentControl
+            {
+                Focusable = false,
+                IsTabStop = false,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
             icon.SetResourceReference(ContentProperty, target.Kind switch
             {
                 MetadataKind.MaterializedView => "object.view",
@@ -313,6 +330,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         name.VerticalAlignment = VerticalAlignment.Center;
         name.SetResourceReference(ForegroundProperty, "workspace.title");
         name.SetResourceReference(FontSizeProperty, "font_inspector_identity");
+        name.SetResourceReference(FontWeightProperty, "font_weight_ui_weight");
         title.Children.Add(name);
         root.Children.Add(title);
         Gap("gap_xxs");

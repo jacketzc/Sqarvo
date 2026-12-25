@@ -92,7 +92,7 @@ public sealed partial class InspectorView
             label.ClearValue(TagProperty);
             return;
         }
-        label.SetResourceReference(TagProperty, key);
+        SetReadMessage(label, key, state.Code);
         label.SetBinding(TextBlock.TextProperty, new Binding(nameof(Tag))
         {
             Source = label,

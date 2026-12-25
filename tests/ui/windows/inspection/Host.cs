@@ -16,6 +16,7 @@ using Sqarvo.Desktop.Display;
 using Sqarvo.Desktop.Browser;
 using System.Windows.Threading;
 using System.Windows.Input;
+using InputKey = System.Windows.Input.Key;
 using Sqarvo.Desktop.Inspection;
 using Sqarvo.Infrastructure.Metadata;
 using Sqarvo.Services.V1;
@@ -27,6 +28,10 @@ internal sealed class Host : CallInvoker
     private static readonly MetadataObject Other = Table with { Catalog = "temp" };
     private static readonly string LongColumn = "parcel_" + new string('x', 180);
     private static readonly string LongType = "DECIMAL(38, 12) " + new string('a', 100);
+    private static readonly string[] OrderFields = ["id", LongColumn, "account_id", "region", "status", "created_at",
+        "updated_at", "quantity", "amount", "currency", "discount", "tax", "shipping", "total", "paid", "notes"];
+    private static string OrderType(string name) => name is "id" or "account_id" or "quantity" or "paid" ? "INTEGER" :
+        name is "amount" or "discount" or "tax" or "shipping" or "total" ? "NUMERIC" : "TEXT";
     private const string Raw = "CREATE TABLE t(id INT,x TEXT)";
     private readonly TaskCompletionSource<object> late = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -614,6 +619,39 @@ internal sealed class Host : CallInvoker
         Require(calls == before + 2, "exactly two column reads for two refresh commands");
     }
 
+    private sealed class DetachedSource : PresentationSource
+    {
+        public override Visual RootVisual { get; set; } = null!;
+        public override bool IsDisposed => false;
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+    }
+
+    // inspector.pane_switch.info, inspector.pane_switch.ddl. WPF completes navigation
+    // outside the detached tree. Check routing here, without faking a focus transfer.
+    private static bool RouteKey(ButtonBase button, InputKey key)
+    {
+        var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key);
+        input.RoutedEvent = Keyboard.PreviewKeyDownEvent;
+        button.RaiseEvent(input);
+        input.RoutedEvent = Keyboard.KeyDownEvent;
+        button.RaiseEvent(input);
+        return input.Handled;
+    }
+
+    // No HWND or pointer capture. Route pointer previews and exercise the real toggle
+    // activation separately, including its checked notifications and radio grouping.
+    private static void Activate(ToggleButton button)
+    {
+        foreach (var action in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
+        {
+            var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = action };
+            button.RaiseEvent(input);
+            Require(!input.Handled, "inspector leaves pointer activation to the native button");
+        }
+        typeof(ToggleButton).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(button, null);
+    }
+
     private static GetPrimaryKeyResponse Key(string table)
     {
         var key = new GetPrimaryKeyResponse();
@@ -622,7 +660,7 @@ internal sealed class Host : CallInvoker
             key.Columns.Add(new PrimaryKeyColumn { Name = "team_id", Position = 2 });
             key.Columns.Add(new PrimaryKeyColumn { Name = "role_id", Position = 1 });
         }
-        else if (table is "parcel_rules" or "t_first" or "case")
+        else if (table is "parcel_rules" or "t_first" or "orders" or "case")
             key.Columns.Add(new PrimaryKeyColumn { Name = table == "case" ? "ID" : "id", Position = 1 });
         return key;
     }
@@ -804,6 +842,48 @@ internal sealed class Host : CallInvoker
         Require(Part<ScrollViewer>("Detail").Content == null && !ReferenceEquals(rows.Items[2], selected),
             "identical metadata across catalogs has distinct field identity");
         Console.WriteLine("PASS inspector refresh: pending drill-down, repeated refresh, selections and changed structure");
+
+        // inspector.header, inspector.object.info.columns.row, inspector.object.info.pk,
+        // inspector.object.info.children, inspector.column.back, inspector.pane_switch.
+        await Select("orders");
+        await Layout();
+        Require(fields.Tag is "16" && pk.Tag is "1" && indexes.Tag is "3" && triggers.Tag is "1" &&
+            rows.Items.Count == 16 && Visible(Icon()) && keys.Items.Cast<string>().Single() == "id（1）" &&
+            ix.Items.Count == 3 && tr.Items.Cast<string>().Single() == "tr_orders_insert",
+            "orders column, primary key, index and trigger metadata");
+        var reads = Requests;
+        Require(info.Focusable && info.IsTabStop && ddl.Focusable && ddl.IsTabStop &&
+            AutomationProperties.GetName(info) == display.Text("inspector.toggle_info") &&
+            AutomationProperties.GetName(ddl) == display.Text("inspector.toggle_ddl") &&
+            !RouteKey(info, InputKey.Tab) && !RouteKey(info, InputKey.Right), "native page navigation and names");
+        Activate(info);
+        var ordersHeader = (ToggleButton)fields.Template.FindName("HeaderSite", fields);
+        Activate(ordersHeader);
+        Require(!fields.IsExpanded && fields.Tag is "16", "collapse retains field count");
+        Activate(ordersHeader);
+        await Layout();
+        var longRow = FindVisual<Button>(rows.ItemContainerGenerator.ContainerFromIndex(1),
+            "inspector.object.info.columns.row")!;
+        Require(fields.IsExpanded && AutomationProperties.GetName(longRow) == LongColumn + " · TEXT" &&
+            Equals(longRow.ToolTip, AutomationProperties.GetName(longRow)) &&
+            !Visible(FindVisual<ContentControl>(longRow, "inspector.primary_key")!), "orders long non-key field");
+        Require(RouteKey(longRow, InputKey.Enter) && !Visible(Part<FrameworkElement>("Pages")) &&
+            Descendants<TextBox>(Part<ScrollViewer>("Detail")).Any(box => box.Text == LongColumn), "orders Enter drill-down");
+        Click(Part<Button>("Back"));
+        Require(Visible(Part<FrameworkElement>("Pages")) && info.IsChecked == true && Requests == reads,
+            "return and same-page activation reuse orders");
+        Activate(ddl);
+        Activate(ddl);
+        await Until(() => Part<ContentControl>("Definition").Content != null);
+        Require(ddl.IsChecked == true && info.IsChecked == false && Requests == reads + 1,
+            "one DDL read across repeated activations");
+        Require(!RouteKey(ddl, InputKey.Left), "native navigation from DDL");
+        Activate(info);
+        await Until(() => fields.Tag is "16" && indexes.Tag is "3" && pk.Tag is "1");
+        Require(info.IsChecked == true && ddl.IsChecked == false && Requests == reads + 4 &&
+            Part<ContentControl>("Definition").Content == null, "return loads only the three info reads");
+        Console.WriteLine("PASS inspector orders 16/1/3/1: navigation routing, repeated activation, collapse and drill-down");
+
         await Select("no_key");
         await Layout();
         Require(!Visible(basic) && pk.Tag is "0" && !Visible(Icon()) && Visible(Part<TextBlock>("EmptyKey")) &&
@@ -1209,6 +1289,7 @@ internal sealed class Host : CallInvoker
                 value = childRead != null ? await childRead(children) : children.Parent.Name switch
                 {
                     "parcel_rules" => Page(children, "", "ux_parcel_code", "ix_parcel_region"),
+                    "orders" => Page(children, "", "ix_orders_date", "ix_orders_region", "ix_orders_status", "tr_orders_insert"),
                     "team_roles" => Page(children, "", "tr_role_insert"),
                     _ => Page(children, "")
                 };
@@ -1274,10 +1355,11 @@ internal sealed class Host : CallInvoker
                     value = await late.Task;
                 }
                 else if (columns.Object.Name == "empty_fields") value = new GetColumnsResponse();
-                else if (columns.Object.Name is "parcel_rules" or "team_roles" or "no_key" or "v_first")
+                else if (columns.Object.Name is "parcel_rules" or "team_roles" or "no_key" or "v_first" or "orders")
                 {
                     string[] names = columns.Object.Name switch
                     {
+                        "orders" => OrderFields,
                         "parcel_rules" => ["id", "rule_code", "rule_name", "category", "region", "enabled",
                             "priority", "effective_start_date", "status", "created_at", "updated_at"],
                         "team_roles" => ["team_id", "role_id", "label"],
@@ -1285,7 +1367,10 @@ internal sealed class Host : CallInvoker
                     };
                     var reply = new GetColumnsResponse();
                     foreach (var name in names)
-                        reply.Columns.Add(new ColumnMeta { Name = name, Type = new() { OriginalTypeName = "INTEGER" } });
+                    {
+                        var type = columns.Object.Name == "orders" ? OrderType(name) : "INTEGER";
+                        reply.Columns.Add(new ColumnMeta { Name = name, Type = new() { OriginalTypeName = type } });
+                    }
                     value = reply;
                 }
                 else if (columns.Object.Name == "many_fields")
@@ -1327,6 +1412,8 @@ internal sealed class Host : CallInvoker
                     {
                         "big" => new string('x', 65537),
                         "t_first" => "CREATE TABLE t_first (id INTEGER PRIMARY KEY, label TEXT NOT NULL);",
+                        "orders" => "CREATE TABLE orders (" + string.Join(", ", OrderFields.Select(name =>
+                            name == "id" ? "id INTEGER PRIMARY KEY" : name + " " + OrderType(name))) + ");",
                         _ => Raw
                     } };
             }
