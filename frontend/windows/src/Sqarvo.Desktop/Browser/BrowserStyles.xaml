@@ -1,9 +1,77 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:browser="clr-namespace:Sqarvo.Desktop.Browser">
-    <Style x:Key="BrowserSearch" TargetType="TextBox">
-        <Setter Property="MinHeight" Value="{DynamicResource objects_filter_height}"/>
+    <!-- WPF supplies the keyboard adorner. When cues are mandatory the control
+         paints its own border for every input device, including pointer focus. -->
+    <Style x:Key="BrowserFocus" TargetType="Control">
+        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Control">
+                    <Border CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
+                            BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                <Setter Property="Visibility" Value="Collapsed"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="BrowserSearchButton" TargetType="Button">
         <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="Width" Value="{DynamicResource icon_button_width}"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
+        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource BrowserFocus}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
+                            BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource workspace.hover}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource workspace.pressed}"/>
+                <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
+            </Trigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+                    <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True"/>
+                </MultiDataTrigger.Conditions>
+                <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource Self}}"/>
+            </MultiDataTrigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="BrowserRefresh" TargetType="Button" BasedOn="{StaticResource BrowserSearchButton}">
+        <Setter Property="Height" Value="{DynamicResource objects_filter_height}"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Background" Value="{DynamicResource display.neutral}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource display.border}"/>
+    </Style>
+    <Style x:Key="BrowserSearch" TargetType="TextBox">
+        <Setter Property="Height" Value="{DynamicResource objects_filter_height}"/>
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Margin" Value="{DynamicResource gap_xs_end}"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Padding" Value="0"/>
         <Setter Property="FontFamily" Value="{DynamicResource display.fontFamily}"/>
@@ -20,34 +88,43 @@
                     <Border BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
                             CornerRadius="{DynamicResource radius_sm_corners}"
                             Background="{TemplateBinding Background}">
-                        <DockPanel>
-                            <Button x:Name="Clear" DockPanel.Dock="Right" Padding="0" MinWidth="0" MinHeight="0"
-                                    Width="{DynamicResource icon_button_width}" VerticalAlignment="Stretch"
-                                    Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <!-- Keep the editing viewport stable as Clear appears and disappears. -->
+                                <ColumnDefinition Width="Auto" MinWidth="{DynamicResource icon_button_width}"/>
+                            </Grid.ColumnDefinitions>
+                            <ContentPresenter x:Name="SearchIcon" Content="{DynamicResource action.search}"
+                                              Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
+                                              Margin="{DynamicResource gap_xs_horizontal}" VerticalAlignment="Center"
+                                              Focusable="False" KeyboardNavigation.IsTabStop="False" IsHitTestVisible="False"
+                                              TextElement.Foreground="{DynamicResource workspace.secondary}"/>
+                            <Button x:Name="Clear" Grid.Column="2" Style="{StaticResource BrowserSearchButton}"
                                     Content="{DynamicResource action.close_tab}" ToolTip="{DynamicResource data_page.fs_clear}"
                                     AutomationProperties.Name="{DynamicResource data_page.fs_clear}"
                                     AutomationProperties.AutomationId="{Binding Path=(AutomationProperties.AutomationId),
                                         RelativeSource={RelativeSource TemplatedParent}, StringFormat={}{0}.clear}"/>
-                            <Grid Margin="{DynamicResource gap_sm_horizontal}">
-                                <TextBlock x:Name="Hint" Visibility="Collapsed" IsHitTestVisible="False"
-                                           Text="{Binding Path=(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource workspace.secondary}"/>
-                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
-                            </Grid>
-                        </DockPanel>
+                            <TextBlock x:Name="Hint" Grid.Column="1" Grid.ColumnSpan="2" Margin="{DynamicResource gap_xs_end}"
+                                       Visibility="Collapsed" IsHitTestVisible="False"
+                                       Text="{Binding Path=(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource workspace.secondary}"/>
+                            <ScrollViewer x:Name="PART_ContentHost" Grid.Column="1" Focusable="False"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="Text" Value="">
                             <Setter TargetName="Hint" Property="Visibility" Value="Visible"/>
                             <Setter TargetName="Clear" Property="Visibility" Value="Collapsed"/>
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                        <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
+                            <Setter TargetName="SearchIcon" Property="TextElement.Foreground" Value="{DynamicResource display.disabled}"/>
                             <Setter TargetName="Hint" Property="Foreground" Value="{DynamicResource display.disabled}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -65,7 +142,7 @@
         <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
         <Setter Property="Background" Value="{DynamicResource workspace.header}"/>
         <Setter Property="Foreground" Value="{DynamicResource workspace.title}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource workspace.separator}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource workspace.gridLine}"/>
         <Setter Property="BorderThickness" Value="{DynamicResource objects.headerEdges}"/>
         <Setter Property="SeparatorVisibility" Value="Collapsed"/>
     </Style>
@@ -91,23 +168,14 @@
 
     <!-- WPF requests this adorner for keyboard navigation. Limit it to the header,
          even when an expanded TreeViewItem also contains its descendants. -->
-    <Style x:Key="NavigationFocus" TargetType="Control">
-        <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
+    <Style x:Key="NavigationFocus" TargetType="Control" BasedOn="{StaticResource BrowserFocus}">
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Control">
-                    <Border x:Name="Ring" VerticalAlignment="Top" IsHitTestVisible="False"
+                    <Border VerticalAlignment="Top" MinHeight="{DynamicResource navigation_row_height}"
                             Height="{Binding AdornedElement.Header.ActualHeight, RelativeSource={RelativeSource AncestorType=Adorner}}"
                             Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
                             BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                    <ControlTemplate.Triggers>
-                        <!-- The profile can own focus while its child owns selection.
-                             Follow the foreground paired with the actual row background. -->
-                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                            <Setter TargetName="Ring" Property="BorderBrush"
-                                    Value="{Binding AdornedElement.Foreground, RelativeSource={RelativeSource AncestorType=Adorner}}"/>
-                        </DataTrigger>
-                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -135,13 +203,29 @@
                 <Setter Property="Background" Value="{DynamicResource display.accent}"/>
                 <Setter Property="Foreground" Value="{DynamicResource navigation.onActive}"/>
             </MultiDataTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
+            </Trigger>
         </Style.Triggers>
     </Style>
     <Style x:Key="NavigationSurface" TargetType="Border">
         <Setter Property="MinHeight" Value="{DynamicResource navigation_row_height}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="CornerRadius" Value="{DynamicResource radius_sm_corners}"/>
         <Setter Property="Margin" Value="{DynamicResource gap_xs_horizontal}"/>
         <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
+        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
+        <Style.Triggers>
+            <!-- This empty background layer never changes header measurements. -->
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+                    <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/>
+                </MultiDataTrigger.Conditions>
+                <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+            </MultiDataTrigger>
+        </Style.Triggers>
     </Style>
 
     <!-- Indent only the header contents. Children remain full width and own their selection and hover. -->
@@ -171,6 +255,8 @@
                                         <ControlTemplate TargetType="ToggleButton">
                                             <Border Background="Transparent">
                                                 <ContentControl x:Name="Arrow" Focusable="False"
+                                                                IsTabStop="False" IsHitTestVisible="False"
+                                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                                 Width="{DynamicResource navigation_arrow_icon}"
                                                                 Height="{DynamicResource navigation_arrow_icon}"
                                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -215,6 +301,9 @@
                             <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
                             <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
                             <Setter TargetName="PART_Header" Property="VerticalAlignment" Value="Center"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Expander" Property="Foreground" Value="{DynamicResource display.disabled}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

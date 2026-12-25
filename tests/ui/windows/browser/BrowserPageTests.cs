@@ -23,7 +23,8 @@ using Sqarvo.Services.V1;
 using Sqarvo.Desktop.Display;
 
 // object_tree.tree.row, object_tree.tree.row.expander, object_tree.tree.row.group, object_tree.header.collapse_all,
-// object_tree.search.box, objects_page.filter, objects_page.table, objects_page.status.
+// object_tree.search.box, objects_page.filter, objects_page.toolbar.refresh, objects_page.table,
+// objects_page.table.row, objects_page.status.
 // Reuse the inspection fixture's in-memory CallInvoker. No Window, service or SQL analysis.
 internal static class BrowserControls
 {
@@ -31,7 +32,7 @@ internal static class BrowserControls
     public static void Main()
     {
         var app = new Application();
-        using var display = new DisplayService(app, new(Language: "en"));
+        using var display = new DisplayService(app, new(Language: "en"), () => new Rect(0, 0, 3840, 2160));
         var fixture = new Host();
         var reader = (MetadataReader)Activator.CreateInstance(typeof(MetadataReader),
             BindingFlags.Instance | BindingFlags.NonPublic, null, [fixture, "fixture"], null)!;
@@ -94,20 +95,50 @@ internal static class BrowserControls
         Check(rows.Items.Count == 1, "restore loaded objects");
         var search = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
             .Children.OfType<TextBox>().Single();
-        // object_tree.search.box: let the native IME see Escape before treating it as clear.
-        search.Text = "中文";
-        var composition = new TextComposition(InputManager.Current, search, "", TextCompositionAutoComplete.Off);
-        void Compose(RoutedEvent phase) => search.RaiseEvent(new TextCompositionEventArgs(
-            Keyboard.PrimaryDevice, composition) { RoutedEvent = phase });
-        Compose(TextCompositionManager.PreviewTextInputStartEvent);
-        Compose(TextCompositionManager.PreviewTextInputUpdateEvent);
-        var imeEscape = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Escape)
-            { RoutedEvent = Keyboard.PreviewKeyDownEvent };
-        search.RaiseEvent(imeEscape);
-        Check(!imeEscape.Handled && search.Text == "中文", "IME cancellation keeps committed text");
-        Compose(TextCompositionManager.PreviewTextInputEvent);
-        Clear(search, escape: true);
+        foreach (var box in new[] { search, filter })
+        {
+            box.ApplyTemplate();
+            var icon = (FrameworkElement)box.Template.FindName("SearchIcon", box);
+            Check(!icon.IsHitTestVisible && !icon.Focusable && !KeyboardNavigation.GetIsTabStop(icon),
+                "search decoration leaves clicks and keyboard navigation to the editor");
+            var hint = (TextBlock)box.Template.FindName("Hint", box);
+            Check(hint.Visibility == Visibility.Visible && hint.Text.Length > 0 &&
+                hint.Text == AutomationProperties.GetName(box) && !hint.IsHitTestVisible, "accessible empty search");
+            box.Text = "中文";
+            Check(hint.Visibility == Visibility.Collapsed, "committed text replaces hint");
+            var composition = new TextComposition(InputManager.Current, box, "", TextCompositionAutoComplete.Off);
+            void Compose(RoutedEvent phase) => box.RaiseEvent(new TextCompositionEventArgs(
+                Keyboard.PrimaryDevice, composition) { RoutedEvent = phase });
+            Compose(TextCompositionManager.PreviewTextInputStartEvent);
+            Compose(TextCompositionManager.PreviewTextInputUpdateEvent);
+            foreach (var key in new[] { Key.Escape, Key.Down, Key.F5 })
+            {
+                var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                box.RaiseEvent(input);
+                Check(!input.Handled && box.Text == "中文" && Calls() == before,
+                    $"{AutomationProperties.GetAutomationId(box)} leaves {key} to IME");
+            }
+            Compose(TextCompositionManager.PreviewTextInputEvent);
+            Clear(box, escape: true);
+            Check(hint.Visibility == Visibility.Visible, "clear restores hint");
+        }
         search.Text = "Tables";
+        filter.Text = "v_first";
+        foreach (var tier in new[] { "comfortable", "large", "compact" })
+        {
+            Check(display.TrySetTier(tier), "synthetic work area accepts density");
+            var narrow = new Size((double)host.FindResource("min_window_width"), size.Height);
+            browser.Navigation.Width = (double)host.FindResource("sidebar_min");
+            host.Measure(narrow);
+            host.Arrange(new Rect(narrow));
+            Check(search.Text == "Tables" && views.Visibility == Visibility.Collapsed &&
+                filter.Text == "v_first" && rows.Items.Count == 1 && search.IsEnabled && filter.IsEnabled,
+                "independent search terms survive density and narrow host");
+        }
+        browser.Navigation.ClearValue(FrameworkElement.WidthProperty);
+        Clear(filter, escape: false);
+        Check(search.Text == "Tables", "clearing Objects preserves tree term");
         Check(views.Visibility == Visibility.Collapsed, "tree filter");
         display.SetLanguage("zh");
         search.Text = display.Text("shell.kind_views");
@@ -211,14 +242,28 @@ internal static class BrowserControls
         while (TableName() == null) await Task.Delay(5, timeout.Token);
         Check(TableName() == "t_first", "original name");
         search.Text = "t_";
+        filter.Text = "T_";
+        before = Calls();
+        fixture.TableName = "t_local";
+        var refresh = (Button)browser.Objects.FindName("Refresh");
+        Check(AutomationProperties.GetAutomationId(refresh) == "objects_page.toolbar.refresh" &&
+            refresh.IsEnabled && refresh.IsTabStop && AutomationProperties.GetName(refresh).Length > 0,
+            "named Objects refresh");
+        refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        while (rows.Items.Count != 1 || !rows.Items[0].ToString()!.Contains("t_local")) await Task.Delay(5, timeout.Token);
+        Check(Calls() == before + 1 && TableName() == "t_first" && search.Text == "t_" && filter.Text == "T_",
+            "Objects refresh reads only current scope and preserves both terms");
         fixture.TableName = "t_after";
         var reload = ((DockPanel)browser.Navigation).Children.OfType<DockPanel>().Single()
             .Children.OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "object_tree.refresh");
+        Check(reload.IsEnabled && reload.IsTabStop && AutomationProperties.GetName(reload).Length > 0,
+            "named navigation refresh");
         reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (var i = 0; i < 200 && (TableName() != "t_after" ||
             rows.Items.Count != 1 || !rows.Items[0].ToString()!.Contains("t_after")); i++)
             await Task.Delay(5, timeout.Token);
-        Check(TableName() == "t_after" && rows.Items.Count == 1 && rows.Items[0].ToString()!.Contains("t_after"),
+        Check(TableName() == "t_after" && rows.Items.Count == 1 && rows.Items[0].ToString()!.Contains("t_after")
+            && search.Text == "t_" && filter.Text == "T_",
             "refresh connection updates renamed table in tree and Objects");
         search.Clear();
         Check(TableName() == "t_after", "renamed object after clearing filter");
@@ -529,7 +574,24 @@ internal static class BrowserControls
         await Scroll(false);
         Check(original.Any(row => row.GetIndex() >= 0) && Row(2).IsSelected && !Row(0).IsSelected &&
             grid.SelectedItems.Count == 1 && replies.Calls == before, "recycled rows restore selection locally");
-        Console.WriteLine("PASS Objects full row, column focus, keyboard/mouse switching, right click, Enter, double click, filtering and recycling");
+        foreach (var (start, anchor) in new[] { (0, 0), (49, 50), (97, 99) })
+        {
+            scroll.ScrollToVerticalOffset(start);
+            Layout();
+            await grid.Dispatcher.InvokeAsync(Layout, DispatcherPriority.ApplicationIdle, ct);
+            RightClick(anchor, 0);
+            Check(grid.SelectedItems.Count == 1 && Row(anchor).IsSelected, "first, middle or last row");
+            foreach (int index in Enumerable.Range(start, 3))
+                if (index != anchor) grid.SelectedItems.Add(grid.Items[index]);
+            RightClick(start + 2, 2);
+            FocusManager.SetFocusedElement(panel, filter);
+            Check(grid.SelectedItems.Count == 3 && grid.SelectedCells.Count == 3 * grid.Columns.Count &&
+                Enumerable.Range(start, 3).All(i => Row(i).IsSelected &&
+                    AutomationProperties.GetAutomationId(Row(i)) == $"objects_page.table.row.trigger_{i:D2}"),
+                "contiguous selection spans all columns after recycling and focus transfer");
+        }
+        Check(replies.Calls == before && opened.Count == 2, "ranges neither fetch nor open objects");
+        Console.WriteLine("PASS Objects full row, column focus, keyboard/mouse switching, right click, Enter, double click, filtering, recycling and contiguous ranges at first/middle/last");
     }
 
     // object_tree.tree.row.catalog, object_tree.tree.row.group, object_tree.tree.row.expander,

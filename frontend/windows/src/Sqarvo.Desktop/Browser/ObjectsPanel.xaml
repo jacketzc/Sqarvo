@@ -40,12 +40,11 @@
                            Foreground="{DynamicResource workspace.secondary}" Visibility="Collapsed"/>
             </UniformGrid>
             <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
-                     Margin="{DynamicResource gap_xs_end}" AutomationProperties.AutomationId="objects_page.filter"
+                     AutomationProperties.AutomationId="objects_page.filter"
                      AutomationProperties.Name="{DynamicResource objects_page.filter_placeholder}"
                      ToolTip="{DynamicResource objects_page.filter_placeholder}" />
             <Button x:Name="Refresh" Grid.Column="2" Content="{DynamicResource action.refresh}"
-                    MinWidth="0" MinHeight="0" Padding="0" VerticalAlignment="Center"
-                    Width="{DynamicResource icon_button_width}" Height="{DynamicResource icon_button_height}"
+                    Style="{StaticResource BrowserRefresh}"
                     AutomationProperties.AutomationId="objects_page.toolbar.refresh"
                     AutomationProperties.Name="{DynamicResource object_tree.ctx_menu_refresh_objects}"
                     ToolTip="{DynamicResource object_tree.ctx_menu_refresh_objects}" />
@@ -62,7 +61,7 @@
         </DockPanel>
         <Grid>
             <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
-                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource workspace.separator}"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource workspace.gridLine}"
                       BorderThickness="0" Foreground="{DynamicResource workspace.body}"
                       SnapsToDevicePixels="True" UseLayoutRounding="True"
                       Background="{DynamicResource display.background}" Padding="0"
@@ -97,7 +96,7 @@
                     <Style TargetType="DataGridRow">
                         <Setter Property="MinHeight" Value="0"/>
                         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-                        <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
+                        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
                         <Setter Property="Background" Value="{DynamicResource display.background}"/>
                         <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
                         <Setter Property="Template">
@@ -118,10 +117,15 @@
                                             </MultiTrigger.Conditions>
                                             <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                                         </MultiTrigger>
-                                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                                <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
                                             <Setter TargetName="FocusRing" Property="Stroke"
                                                     Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
-                                        </DataTrigger>
+                                        </MultiDataTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>

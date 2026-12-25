@@ -27,11 +27,7 @@ internal sealed class NavigationSearch
         bar.Children.Add(gap);
         AutomationProperties.SetAutomationId(Refresh, "object_tree.refresh");
         Refresh.SetResourceReference(ContentControl.ContentProperty, "action.refresh");
-        Refresh.SetResourceReference(FrameworkElement.WidthProperty, "icon_button_width");
-        Refresh.SetResourceReference(FrameworkElement.HeightProperty, "objects_filter_height");
-        Refresh.MinWidth = Refresh.MinHeight = 0;
-        Refresh.Padding = default;
-        Refresh.VerticalAlignment = VerticalAlignment.Center;
+        Refresh.SetResourceReference(FrameworkElement.StyleProperty, "BrowserRefresh");
         Refresh.SetResourceReference(AutomationProperties.NameProperty, "object_tree.ctx_menu_refresh_connection");
         Refresh.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.ctx_menu_refresh_connection");
         ToolTipService.SetShowOnDisabled(Refresh, true);
@@ -41,8 +37,6 @@ internal sealed class NavigationSearch
         Box.SetResourceReference(AutomationProperties.NameProperty, "object_tree.search_placeholder");
         Box.SetResourceReference(FrameworkElement.ToolTipProperty, "object_tree.search_placeholder");
         Box.SetResourceReference(FrameworkElement.StyleProperty, "BrowserSearch");
-        Box.SetResourceReference(FrameworkElement.HeightProperty, "objects_filter_height");
-        Box.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
         ToolTipService.SetShowOnDisabled(Box, true);
         RegisterClear(Box, value => Composing = value);
         bar.Children.Add(Box);
@@ -65,13 +59,13 @@ internal sealed class NavigationSearch
         status.SetResourceReference(AutomationProperties.NameProperty, key);
     }
 
-    internal static void RegisterClear(TextBox box, Action<bool>? compositionChanged = null)
+    internal static void RegisterClear(TextBox box, Action<bool> compositionChanged)
     {
         bool composing = false;
         void SetComposing(bool value)
         {
             composing = value;
-            compositionChanged?.Invoke(value);
+            compositionChanged(value);
         }
         box.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
             new TextCompositionEventHandler((_, _) => SetComposing(true)), true);

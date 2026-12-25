@@ -41,6 +41,7 @@ internal partial class ObjectsPanel : UserControl
     internal ObjectsPanel()
     {
         InitializeComponent();
+        NavigationSearch.RegisterClear(Filter, value => FilterComposing = value);
         SetResourceReference(CellInsetProperty, "table_grid_cell_padding");
         SetResourceReference(GridLineProperty, "table_grid_line");
         Rows.PreviewGotKeyboardFocus += (_, _) =>
@@ -63,6 +64,7 @@ internal partial class ObjectsPanel : UserControl
             new MouseButtonEventHandler((_, _) => Rows.SetValue(KeyboardInputProperty, false)), handledEventsToo: true);
     }
 
+    internal bool FilterComposing { get; private set; }
     internal event Action? LanguageChanged;
 
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)

@@ -48,6 +48,7 @@ public partial class MainWindow
     private void SearchKeys(object sender, KeyEventArgs e)
     {
         if (closing || search.Composing || e.Key != Key.F || !search.Box.IsEnabled ||
+            objects.Content is ObjectsPanel { FilterComposing: true } ||
             Keyboard.Modifiers is not (ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
             return;
         // Let native editor find commands own Ctrl+F in SQL and read-only editors.

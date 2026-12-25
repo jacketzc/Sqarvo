@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using Sqarvo.Infrastructure.Metadata;
 
@@ -152,7 +153,6 @@ public sealed partial class BrowserView
             localSearch.Refresh.Click += async (_, _) => { if (!disposed) await LoadAsync(default); };
             localSearch.Box.TextChanged += (_, _) => FilterLoaded(localSearch.Box.Text.Trim(), false);
         }
-        NavigationSearch.RegisterClear(panel.Filter);
         VirtualizingPanel.SetIsVirtualizing(tree, true);
         AutomationProperties.SetAutomationId(tree, "object_tree.tree");
         tree.SetResourceReference(AutomationProperties.NameProperty, "object_tree.tree_name");
@@ -431,6 +431,9 @@ public sealed partial class BrowserView
             TextTrimming = TextTrimming.CharacterEllipsis };
         header.Children.Add(label);
         var row = new NavigationItem(this, label) { Header = header, Tag = tag };
+        var foreground = new Binding(nameof(Control.Foreground)) { Source = row };
+        label.SetBinding(TextBlock.ForegroundProperty, foreground);
+        image.SetBinding(Control.ForegroundProperty, foreground);
         row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));
         AutomationProperties.SetAutomationId(row, "object_tree.tree.row." + suffix);
         AutomationProperties.SetName(row, name);
@@ -499,8 +502,13 @@ public sealed partial class BrowserView
         if (!next && info.Length == 0) info = owner is TreeViewItem { Tag: Scope group }
             ? Text($"object_tree.kind_{GroupSuffix(group.Kind)}_empty")
             : Text("object_tree.state_level_empty_title");
-        if (info.Length != 0) header.Children.Add(new TextBlock { Text = info, ToolTip = info,
-            TextTrimming = TextTrimming.CharacterEllipsis });
+        if (info.Length != 0)
+        {
+            var message = new TextBlock { Text = info, ToolTip = info, TextTrimming = TextTrimming.CharacterEllipsis };
+            message.SetResourceReference(TextBlock.ForegroundProperty,
+                page.Error is not (null or "cancelled") ? "display.foreground" : "workspace.secondary");
+            header.Children.Add(message);
+        }
         if (next)
         {
             var label = retry ? Text("objects_page.btn_retry") :
