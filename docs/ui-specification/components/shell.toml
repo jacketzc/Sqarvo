@@ -363,7 +363,7 @@ evidence = "§1.4 帮助 → 关于 Squarvo；show_about 的「已打开只前�
 
 [[component]]
 id = "shell.toolbar"
-platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。新建查询与分类之间保留一条居中分隔线。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
+platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。分类按钮复用 shell.kind_*。键盘导航保留系统焦点提示，鼠标不另绘焦点框。新建查询与分类之间保留一条居中分隔线。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
 parent = "shell"
 display_name = "主工具条"
 kind = "container"
@@ -990,7 +990,7 @@ parent = "shell"
 display_name = "窗口三栏布局"
 kind = "container"
 status = "active"
-platform_notes.windows = "WPF WorkspacePanels 由侧栏容器贯穿全高绘制 display.surface，中央使用 display.background。PanelLayout 求解三栏，支持自动折叠、恢复余量、临时优先、专注、分隔条拖动和双击复位。只保存主动显隐与归一化首选宽度。"
+platform_notes.windows = "WPF WorkspacePanels 由侧栏容器贯穿全高绘制 display.surface，中央使用 display.background。PanelLayout 求解三栏，支持自动折叠、恢复余量、临时优先、专注、分隔条拖动、键盘调整和双击复位。手柄中线使用 workspace.separator，不收窄操作范围。只保存主动显隐与归一化首选宽度。"
 native_control = "gtk:GtkPaned"
 style.metrics = ["workspace_target_width", "workspace_target_height", "panel_handle", "panel_recovery", "sidebar_width", "sidebar_min", "sidebar_max", "inspector_width", "inspector_min", "inspector_max"]
 style.tokens = ["window_bg_color", "sqarvo_separator"]
@@ -1021,7 +1021,7 @@ evidence = "test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏�
 
 [[component]]
 id = "shell.toolbar.layout"
-platform_notes.windows = "主工具栏右侧原生 ToggleButton 使用与 Linux 同源的矢量图标。选中态随实际布局更新，使用 workspace.layoutSelected。专注切换保留可恢复的侧栏状态。"
+platform_notes.windows = "主工具栏右侧原生 ToggleButton 使用与 Linux 同源的矢量图标。选中态随实际布局更新，使用 workspace.layoutSelected，键盘焦点独立于开关状态。专注切换保留可恢复的侧栏状态。"
 parent = "shell.toolbar"
 display_name = "导航、专注模式、信息面板"
 kind = "control"

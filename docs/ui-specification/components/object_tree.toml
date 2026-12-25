@@ -39,7 +39,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree"
-platform_notes.windows = "WPF 按服务端引用区分会话、库与 Schema。树和 Objects 分开分页，刷新与筛选只清除归属失效的选择。"
+platform_notes.windows = "WPF 按服务端引用区分会话、库与 Schema。展开箭头沿用 pan-end 和 pan-down 原件，按 navigation_arrow_icon 在树槽内居中。树和 Objects 分开分页，刷新与筛选只清除归属失效的选择。"
 parent = "object_tree"
 display_name = "树本体"
 kind = "container"
@@ -330,7 +330,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches
 
 [[component]]
 id = "object_tree.search"
-platform_notes.windows = "搜索框与刷新按钮共用 objects_filter_height。本地匹配档案名、别名及各连接已加载的资源，按档案和会话区分同名对象。保留命中的父路径和已加载后代，清词恢复可用选择与原展开状态。输入与清空不发请求，不切换 Objects 或查询目标。"
+platform_notes.windows = "搜索框与刷新按钮共用 objects_filter_height，沿用与 Objects 相同的搜索模板和 action.search 图标。本地匹配档案名、别名及各连接已加载的资源，按档案和会话区分同名对象。保留命中的父路径和已加载后代，清词恢复可用选择与原展开状态。输入与清空不发请求，不切换 Objects 或查询目标。"
 parent = "object_tree"
 display_name = "对象树搜索区"
 kind = "container"
