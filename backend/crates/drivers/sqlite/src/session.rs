@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+#[cfg(windows)]
+use crate::table_action::windows_file::Attachments;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, Rows, Statement};
 use sqarvo_common::{
@@ -243,6 +245,8 @@ impl OpenTransaction {
 
 /// 会话与执行线程共享的查询状态，用于取消。
 struct QueryState {
+    #[cfg(windows)]
+    attachments: Attachments,
     session_id: SessionId,
     active: Mutex<Option<QueryId>>,
     cancelled: AtomicBool,
@@ -291,6 +295,8 @@ impl SqliteSession {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let session_id = SessionId::new();
         let state = Arc::new(QueryState {
+            #[cfg(windows)]
+            attachments: Attachments::default(),
             session_id,
             active: Mutex::new(None),
             cancelled: AtomicBool::new(false),
@@ -324,12 +330,27 @@ impl SqliteSession {
                     }
                     crate::table_action::file_domain(&connection, "main", path)
                 });
+                #[cfg(windows)]
+                let _alias_guard = match crate::table_action::windows_file::track_session(
+                    &connection,
+                    domain.is_some(),
+                ) {
+                    Ok(guard) => guard,
+                    Err(error) => {
+                        let _ = ready_sender.send(Err(error));
+                        return;
+                    }
+                };
                 if ready_sender
                     .send(Ok((Arc::clone(&interrupt), domain)))
                     .is_err()
                 {
                     return;
                 }
+                #[cfg(windows)]
+                let owner = Arc::clone(&thread_state);
+                #[cfg(windows)]
+                let _attachments = owner.attachments.lifetime();
                 run_connection(connection, receiver, thread_state, uses_file_uri);
             })
             .map_err(|error| {
@@ -430,11 +451,16 @@ impl SqliteSession {
 // Keep the actor commands in one dispatch loop so session ownership stays visible.
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 fn run_connection(
-    mut connection: Connection,
+    connection: Connection,
     mut receiver: mpsc::UnboundedReceiver<Command>,
     state: Arc<QueryState>,
     uses_file_uri: bool,
 ) {
+    // Local drop order keeps an unsettled clear isolated until SQLite has
+    // closed the native connection, including on unwind or a dropped reply.
+    #[cfg(windows)]
+    let mut reservation = None;
+    let mut connection = connection;
     let mut transaction: Option<OpenTransaction> = None;
     let mut snapshot_settings = None;
     let mut creation = None;
@@ -567,7 +593,23 @@ fn run_connection(
                     },
                     Some(_) => crate::table_data::EditTransaction::Aborted,
                 };
-                let _ = reply.send(crate::table_data::handle(&connection, context, request));
+                let result = crate::table_data::handle(
+                    &connection,
+                    context,
+                    request,
+                    #[cfg(windows)]
+                    &mut reservation,
+                );
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.code() == crate::table_action::OUTCOME_UNKNOWN)
+                {
+                    let _ = reply.send(result);
+                    return;
+                }
+                #[cfg(windows)]
+                drop(reservation.take());
+                let _ = reply.send(result);
             }
             Command::Execute {
                 request,
@@ -1032,6 +1074,11 @@ fn execute_statement(
         let _ = reply.send(Err(transaction_aborted()));
         return false;
     }
+    #[cfg(windows)]
+    if let Err(error) = state.attachments.watch(connection) {
+        let _ = reply.send(Err(error));
+        return false;
+    }
     {
         let mut active = state
             .active
@@ -1045,8 +1092,24 @@ fn execute_statement(
         *active = Some(request.query_id);
     }
     let close = if script {
-        let _ = reply.send(execute_file(connection, &request.sql, state, cancel));
-        false
+        let result = execute_file(connection, &request.sql, state, cancel);
+        // Cancellation can arrive between stepping a statement and observing
+        // its result. Never resume this actor with an unregistered attachment.
+        #[cfg(windows)]
+        let (result, retire) = match result {
+            Err(error) if state.snapshot_retired.load(Ordering::Acquire) => (Err(error), true),
+            Err(error) => match state.attachments.refresh(connection) {
+                Err(cleanup) if cleanup.code() != ErrorCode::CAPABILITY_UNSUPPORTED => {
+                    (Err(cleanup), true)
+                }
+                _ => (Err(error), false),
+            },
+            Ok(start) => (Ok(start), false),
+        };
+        #[cfg(not(windows))]
+        let retire = false;
+        let _ = reply.send(result);
+        retire
     } else {
         execute_with_results(
             connection,
@@ -1124,16 +1187,40 @@ fn execute_file(
                 index,
             )
         };
+        #[cfg(windows)]
+        state.attachments.reset_probe();
         let mut statement = connection.prepare(&segment.sql).map_err(row_error)?;
-        let mut rows = statement.query([]).map_err(row_error)?;
-        loop {
-            if file_cancelled(state, cancel) {
-                return Err(cancelled_error());
-            }
-            if rows.next().map_err(row_error)?.is_none() {
-                break;
-            }
+        #[cfg(windows)]
+        if statement.is_explain() == 0 {
+            state
+                .attachments
+                .before_step()
+                .map_err(|error| script_error(error, index))?;
         }
+        let mut rows = statement.query([]).map_err(row_error)?;
+        // A nested ATTACH can be denied while stepping VACUUM INTO. Reconcile
+        // before returning SQLite's error so the conflict keeps its statement
+        // index and the open reservation lasts through native cleanup.
+        let execution = loop {
+            if file_cancelled(state, cancel) {
+                break Err(cancelled_error());
+            }
+            match rows.next() {
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(row_error(error)),
+            }
+        };
+        drop(rows);
+        drop(statement);
+        #[cfg(windows)]
+        if let Err(error) = state.attachments.refresh(connection) {
+            if error.code() != ErrorCode::CAPABILITY_UNSUPPORTED {
+                state.snapshot_retired.store(true, Ordering::Release);
+            }
+            return Err(script_error(error, index));
+        }
+        execution?;
         offset = segment.next;
         index += 1;
     }
@@ -1211,6 +1298,8 @@ fn serve_query(
     }
 
     let generation = crate::query_edit::generation(connection);
+    #[cfg(windows)]
+    state.attachments.reset_probe();
     let mut statement = match connection.prepare(&request.sql) {
         Ok(statement) => statement,
         Err(error) => {
@@ -1235,10 +1324,22 @@ fn serve_query(
         return false;
     }
     if !has_result_set {
+        #[cfg(windows)]
+        if let Err(error) = state.attachments.before_step() {
+            let _ = reply.send(Err(error));
+            return false;
+        }
         // 逐语句计时（#238）：起点在语句真正下发之前，终点是 update count 已知。
         // 准备语句、参数绑定在这之前完成，因此不计入本条语句的执行时间。
         let started = Instant::now();
-        let affected = match statement.execute(rusqlite::params_from_iter(bound.iter())) {
+        let execution = statement.execute(rusqlite::params_from_iter(bound.iter()));
+        #[cfg(windows)]
+        if let Err(error) = state.attachments.refresh(connection) {
+            let retire = error.code() != ErrorCode::CAPABILITY_UNSUPPORTED;
+            let _ = reply.send(Err(error));
+            return retire;
+        }
+        let affected = match execution {
             Ok(affected) => affected,
             Err(error) => {
                 let _ = reply.send(Err(map_sqlite_error(
@@ -1520,6 +1621,8 @@ fn serve_script(
         };
         next_offset = segment.next;
 
+        #[cfg(windows)]
+        state.attachments.reset_probe();
         let mut statement = match connection.prepare(&segment.sql) {
             Ok(statement) => statement,
             Err(error) => {
@@ -1594,8 +1697,20 @@ fn serve_script(
             buffers.push(buffer);
         } else {
             // 写语句：时钟从下发到 update count 已知（`execute` 返回）。
+            #[cfg(windows)]
+            if let Err(error) = state.attachments.before_step() {
+                let _ = reply.send(Err(script_error(error, index)));
+                return false;
+            }
             let started = Instant::now();
-            match statement.execute([]) {
+            let execution = statement.execute([]);
+            #[cfg(windows)]
+            if let Err(error) = state.attachments.refresh(connection) {
+                let retire = error.code() != ErrorCode::CAPABILITY_UNSUPPORTED;
+                let _ = reply.send(Err(script_error(error, index)));
+                return retire;
+            }
+            match execution {
                 Ok(affected) => {
                     summary.rows_affected = Some(u64::try_from(affected).unwrap_or(u64::MAX));
                     summary.elapsed = Some(started.elapsed());
@@ -2614,6 +2729,8 @@ mod execute_cancellation_tests {
             .unwrap();
         let interrupt = connection.get_interrupt_handle();
         let state = Arc::new(QueryState {
+            #[cfg(windows)]
+            attachments: Attachments::default(),
             session_id: SessionId::new(),
             active: Mutex::new(Some(QueryId::new())),
             cancelled: AtomicBool::new(false),
@@ -2705,6 +2822,96 @@ mod execute_cancellation_tests {
 mod snapshot_close_tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_domain_failed_rollback_retires_actor_under_reservation() {
+        use crate::table_action::windows_file::{REGISTRY_TEST, track_session};
+        use crate::table_data::TableDataRequest;
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        use sqarvo_driver_api::{ObjectKind, ObjectRef, QualifiedName, table_action::TableAction};
+
+        // SQLite owns this callback until the native connection is closed.
+        struct CloseProbe(Connection, Arc<AtomicBool>);
+        impl Drop for CloseProbe {
+            fn drop(&mut self) {
+                self.1
+                    .store(track_session(&self.0, false).is_err(), Ordering::Release);
+            }
+        }
+        let _isolation = REGISTRY_TEST.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollback.sqlite");
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; CREATE TABLE t(id INTEGER);
+             INSERT INTO t VALUES(1),(2);
+             CREATE TRIGGER keep_one BEFORE DELETE ON t WHEN old.id=2
+             BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .unwrap();
+        let protected = Arc::new(AtomicBool::new(false));
+        let probe = CloseProbe(Connection::open(&path).unwrap(), Arc::clone(&protected));
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            let _keep_alive = &probe;
+            if matches!(
+                ctx.action,
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Rollback
+                }
+            ) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }))
+        .unwrap();
+        let session_id = SessionId::new();
+        let state = Arc::new(QueryState {
+            attachments: Attachments::default(),
+            session_id,
+            active: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            snapshot_retired: AtomicBool::new(false),
+        });
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (reply, result) = oneshot::channel();
+        sender
+            .send(Command::TableData {
+                request: TableDataRequest::Action {
+                    object: ObjectRef {
+                        session_id,
+                        qualified_name: QualifiedName::new(Some("main".into()), None, "t"),
+                        kind: ObjectKind::Table,
+                    },
+                    action: TableAction::Empty,
+                    editors: vec![],
+                },
+                reply,
+            })
+            .unwrap();
+        let (reply, later) = oneshot::channel();
+        sender.send(Command::SessionContext { reply }).unwrap();
+        drop(sender);
+        run_connection(db, receiver, state, false);
+        let Err(error) = result.blocking_recv().unwrap() else {
+            panic!("unexpected action success")
+        };
+        assert_eq!(
+            error.code(),
+            ErrorCode::from_static("table_data.action_outcome_unknown")
+        );
+        assert!(later.blocking_recv().is_err());
+        assert!(protected.load(Ordering::Acquire));
+        let observer = Connection::open(&path).unwrap();
+        assert!(track_session(&observer, false).unwrap().is_some());
+        assert_eq!(
+            observer
+                .query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
     #[tokio::test]
     async fn close_waits_for_retired_snapshot_connection() {
         use std::future::{Future, poll_fn};
@@ -2743,6 +2950,8 @@ mod snapshot_close_tests {
             native_exit,
             interrupt,
             state: Arc::new(QueryState {
+                #[cfg(windows)]
+                attachments: Attachments::default(),
                 session_id,
                 active: Mutex::new(None),
                 cancelled: AtomicBool::new(false),

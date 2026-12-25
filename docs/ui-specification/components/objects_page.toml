@@ -19,6 +19,7 @@ legacy_ref = "ui-behavior-contract.md §3（原章节已退役为指针，行为
 [[component]]
 id = "objects_page"
 parent = ""
+platform_notes.windows = "WPF ObjectsPanel 仅持有当前会话的分页和筛选，原生 DataGrid 负责单选与多选。表头与复用单元格共用当前密度的内边距。没有可浏览的范围时收起底部操作行。单选打开按对象身份交给工作区，数据页另随 W3 验收。"
 display_name = "Objects 固定页"
 kind = "area"
 status = "active"
@@ -91,6 +92,7 @@ evidence = "test_19_workspace_tabs.py 验证固定 Objects 不可拖拽，支持
 
 [[component]]
 id = "objects_page.toolbar"
+platform_notes.windows = "页首按真实浏览路径、检索、刷新排列。目标不同时在路径同行补充局部说明，不推动检索与刷新。主工具栏切换当前库或 Schema 支持的分类时激活固定页并保留树选择，重选同一分类保留筛选和已加载页。"
 parent = "objects_page"
 display_name = "对象工具栏"
 kind = "container"
@@ -177,6 +179,7 @@ evidence = "test_49_saved_queries.py 验证选中查询后可从更多对象操�
 
 [[component]]
 id = "objects_page.filter"
+platform_notes.windows = "原生 TextBox 显示本地化用途提示。组合输入时保留已提交文字，不处理清空、查找或刷新快捷键。action.search 仅作装饰，不接收焦点与点击。检索框与相邻刷新按钮共用 objects_filter_height。点击清空或在检索框、清空按钮上按 Esc，恢复当前范围已加载的行，焦点回到检索框。"
 parent = "objects_page"
 display_name = "Objects 检索框"
 kind = "control"
@@ -239,6 +242,7 @@ evidence = "test_15_refresh_regressions.py::test_objects_filter_at_each_density_
 
 [[component]]
 id = "objects_page.table"
+platform_notes.windows = "原生 DataGrid 保留虚拟化与整行多选。行号、图标、名称和类型共享品牌柔色选中背景与配套前景，悬停和失焦保留选中。鼠标选中不加单元格框，键盘焦点在行内叠加提示，保留系统强制提示。表头和行的交界仅绘制一次 workspace.gridLine，选择不增加边线。高对比度使用系统高亮色对。单击预览不切换浏览范围。"
 parent = "objects_page"
 display_name = "三列表格（行号 · 表名 · 类型）"
 platform_notes.linux = "PostgreSQL 对象列表和行操作使用当前 Schema 的完整限定名与 Database 浏览会话。"
@@ -520,6 +524,7 @@ evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库
 
 [[component]]
 id = "objects_page.status"
+platform_notes.windows = "底部单行显示已读取的匹配数、已加载数及读取状态，可查看全文。路径和计数用 workspace.canvasSecondary，失败信息保留独立前景。首次尚未取得结果时不报零项。加载更多与重试靠右。"
 parent = "objects_page"
 display_name = "状态行"
 kind = "control"

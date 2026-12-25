@@ -1,0 +1,187 @@
+<UserControl x:Class="Sqarvo.Desktop.Browser.ObjectsPanel" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:browser="clr-namespace:Sqarvo.Desktop.Browser"
+    Language="{DynamicResource display.language}"
+    FontFamily="{DynamicResource display.fontFamily}" FontSize="{DynamicResource font_ui}"
+    FontWeight="{DynamicResource font_weight_ui_weight}"
+    Foreground="{DynamicResource workspace.body}" Background="{DynamicResource display.background}"
+    AutomationProperties.AutomationId="objects_page" AutomationProperties.Name="Objects">
+    <UserControl.Resources>
+        <ResourceDictionary Source="BrowserStyles.xaml"/>
+    </UserControl.Resources>
+    <DockPanel Margin="{DynamicResource gap_sm_horizontal}">
+        <Grid DockPanel.Dock="Top" MinHeight="{DynamicResource table_top_height}"
+              AutomationProperties.AutomationId="objects_page.toolbar"
+              AutomationProperties.Name="{DynamicResource objects_page.toolbar}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*" MinWidth="{DynamicResource objects_filter_min_width}"
+                                  MaxWidth="{DynamicResource objects_filter_width}"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <!-- Only visible siblings share the path slot. Neither can consume the other's space. -->
+            <UniformGrid Rows="1" Margin="{DynamicResource gap_sm_end}" VerticalAlignment="Center">
+                <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
+                           Foreground="{DynamicResource workspace.canvasSecondary}"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Style.Triggers>
+                                <Trigger Property="Text" Value="">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock x:Name="TargetHint" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           Foreground="{DynamicResource workspace.canvasSecondary}" Visibility="Collapsed"/>
+            </UniformGrid>
+            <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
+                     AutomationProperties.AutomationId="objects_page.filter"
+                     AutomationProperties.Name="{DynamicResource objects_page.filter_placeholder}"
+                     ToolTip="{DynamicResource objects_page.filter_placeholder}" />
+            <Button x:Name="Refresh" Grid.Column="2" Content="{DynamicResource action.refresh}"
+                    Style="{StaticResource BrowserRefresh}"
+                    AutomationProperties.AutomationId="objects_page.toolbar.refresh"
+                    AutomationProperties.Name="{DynamicResource object_tree.ctx_menu_refresh_objects}"
+                    ToolTip="{DynamicResource object_tree.ctx_menu_refresh_objects}" />
+        </Grid>
+        <DockPanel x:Name="Operations" DockPanel.Dock="Bottom" MinHeight="{DynamicResource navigation_row_height}">
+            <Button x:Name="More" DockPanel.Dock="Right" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="objects_page.more" Content="{DynamicResource objects_page.btn_load_more}"/>
+            <Button x:Name="Retry" DockPanel.Dock="Right" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
+            <TextBlock x:Name="Status" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource workspace.canvasSecondary}"
+                       AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
+        </DockPanel>
+        <Grid>
+            <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource workspace.gridLine}"
+                      BorderThickness="0" Foreground="{DynamicResource workspace.body}"
+                      SnapsToDevicePixels="True" UseLayoutRounding="True"
+                      Background="{DynamicResource display.background}" Padding="0"
+                      FontFamily="{DynamicResource display.fontFamily}" FontWeight="{DynamicResource font_weight_ui_weight}"
+                      ColumnHeaderStyle="{StaticResource ObjectsColumnHeader}"
+                      CanUserReorderColumns="False" RowHeight="{DynamicResource table_grid_row_height}"
+                      ColumnHeaderHeight="{DynamicResource table_grid_header_height}" FontSize="{DynamicResource table_grid_font}"
+                      CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+                      EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                      VirtualizingPanel.VirtualizationMode="Recycling" SelectionMode="Extended" SelectionUnit="FullRow"
+                      AutomationProperties.AutomationId="objects_page.table" AutomationProperties.Name="Objects">
+                <DataGrid.CellStyle>
+                    <Style TargetType="DataGridCell">
+                        <!-- The row owns selection and keyboard focus. Exclude the theme's
+                             active/inactive selection and current-cell border triggers. -->
+                        <Setter Property="OverridesDefaultStyle" Value="True"/>
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="DataGridCell">
+                                    <!-- Keep the whole cell hittable, including empty space. -->
+                                    <Border Background="Transparent">
+                                        <ContentPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </DataGrid.CellStyle>
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Setter Property="MinHeight" Value="0"/>
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
+                        <Setter Property="Background" Value="{DynamicResource display.background}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="DataGridRow">
+                                    <Grid Background="{TemplateBinding Background}" SnapsToDevicePixels="True">
+                                        <DataGridCellsPresenter ItemsPanel="{TemplateBinding ItemsPanel}"
+                                                                SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                                        <Rectangle x:Name="FocusRing" Visibility="Hidden" IsHitTestVisible="False"
+                                                   StrokeThickness="{DynamicResource table_grid_line}"
+                                                   Stroke="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <MultiTrigger>
+                                            <MultiTrigger.Conditions>
+                                                <Condition Property="browser:ObjectsPanel.KeyboardInput" Value="True"/>
+                                                <Condition Property="IsKeyboardFocusWithin" Value="True"/>
+                                            </MultiTrigger.Conditions>
+                                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                                        </MultiTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                                <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                                            <Setter TargetName="FocusRing" Property="Stroke"
+                                                    Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                        </MultiDataTrigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                        <Setter Property="AutomationProperties.AutomationId" Value="{Binding Id}" />
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+                        <Setter Property="AutomationProperties.HelpText" Value="{Binding Hint}" />
+                        <Setter Property="ToolTip" Value="{Binding Hint}" />
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource workspace.hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource objects.selected}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource objects.onSelected}"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </DataGrid.RowStyle>
+                <DataGrid.Columns>
+                    <DataGridTextColumn Binding="{Binding Number}" Width="Auto" CanUserResize="False"
+                                        HeaderStyle="{StaticResource ObjectsNumberHeader}"
+                                        ElementStyle="{StaticResource ObjectsNumber}">
+                        <DataGridTextColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_row}"/>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                    <DataGridTemplateColumn Width="*">
+                        <DataGridTemplateColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_name}"/>
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <DockPanel VerticalAlignment="Center" Margin="{DynamicResource objects.cellInset}">
+                                    <ContentControl DataContextChanged="BindIcon" Focusable="False"
+                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"
+                                                    VerticalAlignment="Center"
+                                                    Margin="{DynamicResource gap_xs_end}" />
+                                    <TextBlock Text="{Binding Target.Name}" VerticalAlignment="Center"
+                                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Binding="{Binding Kind}" Width="Auto" ElementStyle="{StaticResource ObjectsMetadata}">
+                        <DataGridTextColumn.Header>
+                            <TextBlock Text="{DynamicResource objects_page.header_type}"/>
+                        </DataGridTextColumn.Header>
+                    </DataGridTextColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{DynamicResource workspace.canvasSecondary}"
+                       TextWrapping="Wrap" IsHitTestVisible="False" AutomationProperties.AutomationId="objects_page.empty"
+                       Text="{DynamicResource objects_page.empty_body}" />
+        </Grid>
+    </DockPanel>
+</UserControl>

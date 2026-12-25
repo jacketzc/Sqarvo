@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ContractRoot>$(RepoRoot)proto</ContractRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sqarvo.IntegrationTests" />
+    <ProjectReference Include="../Sqarvo.Core/Sqarvo.Core.csproj" />
+    <PackageReference Include="Grpc.Net.Client" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="all" />
+    <PackageReference Include="Google.Protobuf" />
+    <Protobuf Include="$(ContractRoot)/common/v1/*.proto" ProtoRoot="$(ContractRoot)" GrpcServices="None" />
+    <Protobuf Include="$(ContractRoot)/services/v1/*.proto" ProtoRoot="$(ContractRoot)" GrpcServices="Client" />
+  </ItemGroup>
+</Project>

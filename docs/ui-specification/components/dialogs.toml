@@ -41,6 +41,7 @@ evidence = "dialog.rs（AdwDialog + AdwPreferencesPage）与 ui.rs show_about �
 [[component]]
 id = "dialogs.connection"
 parent = "dialogs"
+platform_notes.windows = "WPF 原生模态窗口随父窗口和工作区限制尺寸。参数区独立滚动，状态行与操作条保留在底部。驱动来自服务注册列表。密码仅提交时传给凭据流程，已存密码不回显，未知结果阻止再次提交。"
 display_name = "连接对话框（新建 / 编辑）"
 kind = "container"
 status = "active"
@@ -164,6 +165,7 @@ evidence = "隔离 X11 test_01_startup.py::test_connection_dialog_open_and_cance
 [[component]]
 id = "dialogs.connection.fields"
 parent = "dialogs.connection"
+platform_notes.windows = "驱动与别名在前。主机与端口在空间不足时分行，随后为数据库、用户名、TLS 和密码。SQLite 仅显示文件路径、选择文件与只读开关。"
 display_name = "连接参数表单（按驱动族显隐）"
 kind = "container"
 status = "active"
@@ -330,6 +332,7 @@ evidence = "隔离 X11 test_01_startup.py::test_connection_form_switch_validatio
 [[component]]
 id = "dialogs.connection.fields.password"
 parent = "dialogs.connection.fields"
+platform_notes.windows = "编辑时仅在已有凭据、密码框为空且驱动、主机、端口、用户名和数据库与档案一致时提示复用。"
 display_name = "密码"
 kind = "control"
 status = "active"
@@ -541,6 +544,7 @@ evidence = "单测 timeouts_are_recognised_by_code_and_status 核对超时原码
 [[component]]
 id = "dialogs.connection.actions"
 parent = "dialogs.connection"
+platform_notes.windows = "左侧测试连接，右侧取消和主操作，空间不足时分行。原生默认按钮在新建时为「保存并连接」，编辑时为「保存」且不重连。输入法组合期间暂停默认动作。在途时禁用表单和操作条，阻止关闭。"
 display_name = "底部操作条（状态行 + 两个按钮）"
 kind = "container"
 status = "active"

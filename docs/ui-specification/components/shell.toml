@@ -47,6 +47,7 @@ kind = "container"
 status = "active"
 style.metrics = ["min_window_width", "min_window_height"]
 a11y.name = "Sqarvo 主窗口"
+platform_notes.windows = "WPF 原生窗口，AutomationId 为 shell.window。窗口加载后异步启动所属服务，退出等待回收。已确认进程退出时保留草稿并提供重新连接，只重建服务和重新列出档案，不自动连接数据库或重放 SQL。v2 显示、还原边界、最大化与侧栏偏好按原始快照保护，显式启动参数不回写。跨屏实机复验和事务关闭守卫待完成。"
 impl_notes = [
   "最小尺寸由 window_size::relayout 算出后交给 set_size_request，GTK 转成 toplevel 的最小尺寸（Wayland 走 xdg_toplevel.set_min_size，X11 走 WM normal hints）。",
   "位置不恢复是平台事实：GTK4 没有读写 toplevel 位置的 API，window_x / window_y 照常写入与校验但不拿来挪窗口（blocked 的替代口径见 README「同步」一节）。",
@@ -93,6 +94,7 @@ evidence = "隔离 test_unconfirmed_input_guards_and_two_table_tabs 使用 Ctrl+
 
 [[component]]
 id = "shell.header"
+platform_notes.windows = "WPF 使用系统非客户区。窗口 Icon 和可执行程序 ApplicationIcon 共用项目内的 Sqarvo 多尺寸图标，保留系统菜单和贴靠行为。"
 parent = "shell"
 display_name = "标题栏（窗口外壳）"
 kind = "container"
@@ -142,6 +144,7 @@ evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：SQLite 实际库�
 
 [[component]]
 id = "shell.menu"
+platform_notes.windows = "WPF 原生主菜单从文件开始，随后是视图。Alt+F 与 Alt+V 分别访问两项。只调整顶级项的模板与最小行高，保留子菜单的原生命令路由和语言切换。"
 parent = "shell"
 display_name = "主菜单"
 kind = "control"
@@ -234,6 +237,7 @@ evidence = "test_18_unbound_query.py：win.new-tab 共用入口及未绑定可�
 
 [[component]]
 id = "shell.menu.clear_selection"
+platform_notes.windows = "WPF 的视图菜单和连接标题菜单均清除当前连接行及对象树选择。保留当前标签与 Objects 范围。"
 parent = "shell.menu"
 display_name = "视图 → 清除选择"
 kind = "item"
@@ -359,6 +363,7 @@ evidence = "§1.4 帮助 → 关于 Squarvo；show_about 的「已打开只前�
 
 [[component]]
 id = "shell.toolbar"
+platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。分类按钮复用 shell.kind_*。键盘导航使用单层焦点提示，切回鼠标不另绘焦点框，系统强制提示优先。新建查询与分类之间保留一条居中分隔线。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
 parent = "shell"
 display_name = "主工具条"
 kind = "container"
@@ -390,6 +395,7 @@ evidence = "tests/ui/linux/results/run.cmSUm8oW/report.json：Compact 840×600 �
 
 [[component]]
 id = "shell.toolbar.connect"
+platform_notes.windows = "WPF 文件菜单、Ctrl+N 和工具栏共用新建连接命令。正式服务列出驱动，测试成功不自动保存或执行 SQL。"
 parent = "shell.toolbar"
 display_name = "「连接」"
 kind = "control"
@@ -416,6 +422,7 @@ evidence = "tests/ui/linux/results/run.TJeqNMo1/report.json：原生连接对话
 
 [[component]]
 id = "shell.toolbar.new_query"
+platform_notes.windows = "WPF 工具栏、Ctrl+T 和文件菜单共用查询草稿命令。沿用标签目标优先级，绑定时建立独立会话。"
 parent = "shell.toolbar"
 display_name = "「新建查询」"
 kind = "control"
@@ -595,6 +602,7 @@ evidence = "隔离 test_49_saved_queries.py 验证 SQLite 保存、重开和删�
 
 [[component]]
 id = "shell.toolbar.target"
+platform_notes.windows = "WPF 从同一命令快照生成目标说明与确认内容。Objects 路径保留浏览范围，同档案仅库不同可附「新建查询使用 {database}」。其余冲突、仅连接、未绑定、未知 Schema 和失效状态在当前页说明。没有全局目标行。命令提示及无障碍说明保留完整目标，未完整呈现的冲突在执行时确认，默认取消，继续前重验，失效不回退。"
 parent = "shell.toolbar"
 display_name = "操作目标"
 kind = "control"
@@ -619,6 +627,7 @@ evidence = "test_20_header_toolbar.py 验证同范围在导航隐藏后保持隐
 
 [[component]]
 id = "shell.toolbar.more"
+platform_notes.windows = "WPF 原生工具栏按可用空间收纳分类。当前分类溢出时，更多按钮同步当前分类提示与无障碍状态，恢复宽度后清除。"
 parent = "shell.toolbar"
 display_name = "更多分类"
 kind = "control"
@@ -645,6 +654,7 @@ parent = "shell"
 display_name = "深色模式（跟随系统 / 浅色 / 深色）"
 kind = "container"
 status = "active"
+platform_notes.windows = "WPF 采用 Fluent，工作底与面板分别取工作区主题资源。共享品牌色用于连接、分类与树选择，布局和信息面板分段使用中性选中态。系统高对比度优先。缺失或无效时默认深色，菜单请求在事件后原位应用最后一项，沿用 v2 显示偏好。"
 style.slot = "overlay"
 style.metrics = ["font_ui", "font_weight_menu"]
 a11y.name = "深色模式"
@@ -735,6 +745,7 @@ evidence = "§1.5 三档之一；--theme dark 与菜单同一落点"
 
 [[component]]
 id = "shell.density"
+platform_notes.windows = "视图菜单和键盘切换三档，当前屏逻辑工作区不足时拒绝切档。主题与语言原位更新，系统高对比度优先。"
 parent = "shell"
 display_name = "界面密度档（紧凑 / 舒适 / 大）"
 kind = "container"
@@ -891,6 +902,7 @@ evidence = "test_18_unbound_query.py：Objects 单页失连回到恢复页，存
 
 [[component]]
 id = "shell.error.retry"
+platform_notes.windows = "本地服务启动失败后可显式重试，关闭期间拒绝再次启动。"
 parent = "shell.error"
 display_name = "「重试」/「重新连接」"
 kind = "control"
@@ -978,6 +990,7 @@ parent = "shell"
 display_name = "窗口三栏布局"
 kind = "container"
 status = "active"
+platform_notes.windows = "WPF WorkspacePanels 由侧栏容器贯穿全高绘制 display.surface，中央使用 display.background。PanelLayout 求解三栏，支持自动折叠、恢复余量、临时优先、专注、分隔条拖动、键盘调整和双击复位。手柄中线使用 workspace.separator，不收窄操作范围。只保存主动显隐与归一化首选宽度。"
 native_control = "gtk:GtkPaned"
 style.metrics = ["workspace_target_width", "workspace_target_height", "panel_handle", "panel_recovery", "sidebar_width", "sidebar_min", "sidebar_max", "inspector_width", "inspector_min", "inspector_max"]
 style.tokens = ["window_bg_color", "sqarvo_separator"]
@@ -1008,6 +1021,7 @@ evidence = "test_10_layout.py 自动折叠恢复、两侧拖拽及双击、偏�
 
 [[component]]
 id = "shell.toolbar.layout"
+platform_notes.windows = "主工具栏右侧原生 ToggleButton 使用与 Linux 同源的矢量图标。选中态随实际布局更新，使用 workspace.layoutSelected，键盘焦点独立于开关状态。专注切换保留可恢复的侧栏状态。"
 parent = "shell.toolbar"
 display_name = "导航、专注模式、信息面板"
 kind = "control"

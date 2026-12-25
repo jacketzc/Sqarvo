@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>Sqarvo</AssemblyName>
+    <ApplicationIcon>Assets/Sqarvo.ico</ApplicationIcon>
+    <RootNamespace>Sqarvo.Desktop</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets/Sqarvo.ico" />
+    <Content Include="../../resources/icons/COPYRIGHT" Link="Adwaita/COPYRIGHT"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../resources/icons/NOTICE.md" Link="Adwaita/NOTICE.md"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Sqarvo.Core/Sqarvo.Core.csproj" />
+    <ProjectReference Include="../Sqarvo.Infrastructure/Sqarvo.Infrastructure.csproj" />
+    <PackageReference Include="AvalonEdit" />
+  </ItemGroup>
+  <Target Name="GenerateCatalogs" BeforeTargets="PrepareForBuild">
+    <Exec Command="&quot;$(PythonExe)&quot; -B &quot;$(MSBuildProjectDirectory)/../../tools/generate_resources.py&quot; --output-dir &quot;$(IntermediateOutputPath)Generated&quot;" />
+    <ItemGroup>
+      <Catalog Include="$(IntermediateOutputPath)Generated/Resources.compact.xaml;$(IntermediateOutputPath)Generated/Resources.comfortable.xaml;$(IntermediateOutputPath)Generated/Resources.large.xaml;$(IntermediateOutputPath)Generated/Strings.zh.xaml;$(IntermediateOutputPath)Generated/Strings.en.xaml" />
+      <Page Include="@(Catalog)" Link="Generated/%(Catalog.Filename)%(Catalog.Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

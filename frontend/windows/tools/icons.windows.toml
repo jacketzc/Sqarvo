@@ -1,0 +1,48 @@
+# Registered SVG names come from icons.toml. Additional call sites are
+# documented in resources/icons/map.tsv and the Linux source named below.
+[extra_svg]
+"designer.delete" = "sqarvo-phase3-object-delete-{size}-symbolic"
+"designer.ddl_preview" = "sqarvo-phase3-ddl-preview-{size}-symbolic"
+"designer.save" = "sqarvo-phase3-designer-save-{size}-symbolic"
+"inspector.collapsed" = "inspector-chevron-right-symbolic"
+"inspector.expanded" = "inspector-chevron-down-symbolic"
+
+[extra_adwaita]
+"tree.collapsed" = "pan-end-symbolic"
+"tree.expanded" = "pan-down-symbolic"
+"action.back" = "go-previous-symbolic"
+"action.copy" = "edit-copy-symbolic"
+# GtkSearchEntry in tree.rs and tabs.rs uses the shared icon_box (theme.rs).
+"action.search" = "system-search-symbolic"
+"layout.exit_focus" = "view-fullscreen-symbolic"
+"inspector.fullscreen" = "view-fullscreen-symbolic"
+"inspector.primary_key" = "dialog-password-symbolic"
+# Compatibility for the existing DDL button only (ddl.rs, enlarge).
+"action.open_window" = "view-fullscreen-symbolic"
+
+# No generic SVG at the Linux call sites for action.save (sql_page.rs),
+# sort.ascending (browse_view.rs) or mcp.protection (mcp_management.rs).
+# Keep these unused keys unassigned until a corresponding original is verified.
+
+# Component-specific slots. Hit targets remain separate metrics.
+[size_key]
+# Data operations and pager in shell/workspace_operations.rs.
+"action.add" = "table_bottom_icon"
+"action.delete" = "table_bottom_icon"
+"action.apply" = "table_bottom_icon"
+"action.undo" = "table_bottom_icon"
+"action.discard" = "table_bottom_icon"
+"action.refresh" = "table_bottom_icon"
+"action.cancel" = "table_bottom_icon"
+"pager.first" = "table_bottom_icon"
+"pager.previous" = "table_bottom_icon"
+"pager.next" = "table_bottom_icon"
+"pager.last" = "table_bottom_icon"
+"view.detail_toggle" = "table_bottom_icon"
+"layout.navigation" = "toolbar_layout_icon"
+"layout.focus" = "toolbar_layout_icon"
+"layout.exit_focus" = "toolbar_layout_icon"
+"layout.inspector" = "toolbar_layout_icon"
+"action.close_tab" = "tab_close_icon"
+"tree.collapsed" = "navigation_arrow_icon"
+"tree.expanded" = "navigation_arrow_icon"

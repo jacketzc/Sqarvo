@@ -12,7 +12,7 @@
 //!
 //! # 退出与清理（三平台）
 //!
-//! Ctrl-C、Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）与父进程消失三条
+//! Ctrl-C、Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）、父进程消失和 Windows 启动方事件
 //! 触发路径都汇入 [`shutdown_signal`]。停止监听时释放 Unix socket，关闭会话之后
 //! 释放本进程发布的端点文件。两条路径都在各自的所有权锁内核对文件身份。
 //!
@@ -24,7 +24,7 @@
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，把后端放进该 Job）；
 //! - 被 `TerminateProcess` 之后残留的端点文件也由前端删除，或由前端凭文件中的 pid
 //!   判活后当作残留忽略；
-//! - 后端保证的是：只要它还在运行且收到了可捕获的退出信号（Ctrl-C、父进程消失），
+//! - 后端保证的是：只要它还在运行且收到了可捕获的退出信号（Ctrl-C、父进程消失、启动方事件），
 //!   就一定走同一条清理路径。详见 `docs/decisions/0002-local-ipc-transport.md` 附记。
 //!
 //! # 端点描述文件路径
@@ -33,6 +33,9 @@
 //! （Unix 兼容口径）、默认运行时目录。Windows 没有 `XDG_RUNTIME_DIR`，前端应始终
 //! 显式传 `--endpoint-file`，让「后端写哪儿」和「前端读哪儿」来自同一个参数，
 //! 而不是依赖两套约定恰好一致。
+
+#[cfg(windows)]
+mod shutdown_event;
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -103,6 +106,19 @@ struct Cli {
     /// 无条件设置 `PR_SET_PDEATHSIG` 会被误杀。
     #[arg(long, value_name = "PID", hide = true)]
     parent_pid: Option<u32>,
+
+    #[cfg(windows)]
+    #[arg(long, hide = true, requires = "parent_pid", value_parser = parse_shutdown_event)]
+    shutdown_event: Option<usize>,
+}
+
+#[cfg(windows)]
+fn parse_shutdown_event(text: &str) -> std::result::Result<usize, &'static str> {
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Expected an unsigned decimal shutdown event handle");
+    }
+    text.parse()
+        .map_err(|_| "Expected an unsigned decimal shutdown event handle")
 }
 
 #[tokio::main]
@@ -151,6 +167,8 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    #[cfg(windows)]
+    let mut shutdown_event = cli.shutdown_event.map(open_shutdown_event).transpose()?;
     // 先注册 SIGTERM 处理器，再设置 PR_SET_PDEATHSIG：反过来会留下一个窗口期，
     // 父进程在这段时间退出时 SIGTERM 走默认处置（立刻终止），来不及清理。
     let signals = Signals::register();
@@ -164,30 +182,17 @@ async fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
-    let paths = AppPaths::discover()?;
-    let endpoint_path = resolve_endpoint_path(
-        cli.endpoint_file,
-        std::env::var_os(ENDPOINT_FILE_ENV),
-        paths.endpoint_file(),
-    );
-
-    let mut publication = EndpointPublication::acquire(&endpoint_path)?;
-    if let Some(previous) = publication.previous()?
-        && endpoint_still_listening(&previous)?
-    {
-        return Err(Error::new(
-            ErrorCode::TRANSPORT_FAILED,
-            ErrorCategory::AlreadyExists,
-            "The existing IPC endpoint is still accepting connections",
-        ));
+    #[cfg(windows)]
+    if let Some(event) = &mut shutdown_event {
+        match event.is_signaled() {
+            Some(true) => return Ok(()),
+            Some(false) => {}
+            None => return Err(Error::internal("Cannot observe launcher shutdown event")),
+        }
     }
-
-    let listener = match (cli.listen, cli.socket) {
-        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
-        (None, Some(path)) => bind_socket(&path)?,
-        (None, None) => default_listener(&paths)?,
-    };
-    paths.ensure_dirs()?;
+    let paths = AppPaths::discover()?;
+    let (mut publication, listener) =
+        prepare_local_ipc(&paths, cli.endpoint_file, cli.listen, cli.socket.as_deref())?;
 
     #[cfg(feature = "odbc18")]
     let registry = Arc::new(DriverRegistry::with_odbc18());
@@ -254,40 +259,99 @@ async fn run(cli: Cli) -> Result<()> {
     tokio::pin!(grpc);
 
     let reap_mcp = reap_managed_mcp(&mcp, cli.parent_pid.is_some());
-    let result = tokio::select! {
-        result = &mut grpc => {
-            reap_mcp.await;
-            result
-        }
-        reason = shutdown_signal(signals, parent) => {
+    let (result, mcp_clean) = tokio::select! {
+        result = &mut grpc => (result, reap_mcp.await),
+        reason = shutdown_signal(
+            signals,
+            parent,
+            #[cfg(windows)]
+            shutdown_event,
+        ) => {
             reason.log();
             let _ = stop_grpc.send(());
             // gRPC requests can still be draining. Start MCP cleanup on the
             // same signal, and acknowledge reaping before desktop session cleanup.
-            let (result, ()) = tokio::join!(grpc, reap_mcp);
-            result
+            tokio::join!(grpc, reap_mcp)
         }
     };
     sessions.close_all().await;
     drop(publication);
-    result
+    result?;
+    // Only the Windows event launcher uses process success as a cleanup receipt.
+    #[cfg(windows)]
+    if cli.shutdown_event.is_some() {
+        confirm_shutdown(mcp_clean, sessions.cleanup_failure_count())?;
+    }
+    #[cfg(not(windows))]
+    let _ = mcp_clean;
+    Ok(())
 }
 
-async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) {
+#[cfg(windows)]
+fn open_shutdown_event(value: usize) -> Result<shutdown_event::ShutdownEvent> {
+    shutdown_event::ShutdownEvent::open(value).ok_or_else(|| {
+        Error::invalid_argument(ErrorCode::CONFIG_INVALID, "Invalid shutdown event handle")
+    })
+}
+
+#[cfg(windows)]
+fn confirm_shutdown(mcp_clean: bool, cleanup_failures: u64) -> Result<()> {
+    if !mcp_clean || cleanup_failures != 0 {
+        return Err(Error::internal("Companion cleanup was not confirmed"));
+    }
+    Ok(())
+}
+
+/// Acquire publication ownership and bind the listener in startup order.
+fn prepare_local_ipc(
+    paths: &AppPaths,
+    endpoint_file: Option<PathBuf>,
+    listen: Option<SocketAddr>,
+    socket: Option<&Path>,
+) -> Result<(EndpointPublication, LocalListener)> {
+    let endpoint_path = resolve_endpoint_path(
+        endpoint_file,
+        std::env::var_os(ENDPOINT_FILE_ENV),
+        paths.endpoint_file(),
+    );
+
+    let publication = EndpointPublication::acquire(&endpoint_path)?;
+    if let Some(previous) = publication.previous()?
+        && endpoint_still_listening(&previous)?
+    {
+        return Err(Error::new(
+            ErrorCode::TRANSPORT_FAILED,
+            ErrorCategory::AlreadyExists,
+            "The existing IPC endpoint is still accepting connections",
+        ));
+    }
+
+    let listener = match (listen, socket) {
+        (Some(addr), _) => LocalListener::bind_tcp(addr)?,
+        (None, Some(path)) => bind_socket(path)?,
+        (None, None) => default_listener(paths)?,
+    };
+    paths.ensure_dirs()?;
+    Ok((publication, listener))
+}
+
+async fn reap_managed_mcp(mcp: &McpServerManager, launched: bool) -> bool {
     if !mcp.shutdown().await {
         tracing::error!("Could not confirm that the managed MCP companion was reaped");
-        return;
+        return false;
     }
     let status = mcp.status();
-    if matches!(
+    let unconfirmed = matches!(
         status.error_code.as_str(),
         sqarvo_common::managed_mcp::FORCED | sqarvo_common::managed_mcp::UNKNOWN
-    ) {
+    );
+    if unconfirmed {
         tracing::warn!(code = %status.error_code, "Managed MCP stop was not confirmed clean");
     }
     if launched && std::env::var_os(LAUNCHER_PIPE_ENV).is_some() {
         let _ = writeln!(std::io::stdout().lock(), "{MCP_REAPED}");
     }
+    !unconfirmed
 }
 
 /// 端点描述文件路径：显式参数 > 环境变量 > 默认推导。
@@ -378,8 +442,14 @@ fn endpoint_still_listening(endpoint: &EndpointInfo) -> Result<bool> {
                 .filter(IpAddr::is_loopback)
                 .ok_or_else(invalid)?;
             let port = endpoint.port.filter(|port| *port > 0).ok_or_else(invalid)?;
-            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_millis(250))
-            {
+            // On Windows loopback a closed port can take over two seconds to
+            // return ConnectionRefused. A timeout is never proof of absence.
+            let timeout = if cfg!(windows) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(250)
+            };
+            match TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout) {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
                 Err(error) => Err(Error::from(error)),
@@ -431,22 +501,28 @@ impl Signals {
     }
 }
 
-/// 退出触发原因。三条路径的**作用完全相同**，保留这个枚举只为日志措辞。
+/// 退出触发原因。各路径的**作用完全相同**，保留这个枚举只为日志措辞。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShutdownReason {
     /// Ctrl-C（Windows 控制台对应 `CTRL_C_EVENT`）。
     Interrupt,
     /// Unix `SIGTERM`（Linux 上也可能来自 `PR_SET_PDEATHSIG`）。
+    #[cfg(not(windows))]
     Terminate,
     /// 前端父进程消失。
     ParentGone(u32),
+    #[cfg(windows)]
+    LauncherEvent,
 }
 
 impl ShutdownReason {
     /// 记录触发原因；不参与清理逻辑本身。
     fn log(self) {
         match self {
+            #[cfg(windows)]
+            Self::LauncherEvent => tracing::info!("Received launcher shutdown event. Exiting"),
             Self::Interrupt => tracing::info!("Received Ctrl-C. Exiting"),
+            #[cfg(not(windows))]
             Self::Terminate => tracing::info!("Received SIGTERM. Exiting"),
             Self::ParentGone(pid) => {
                 tracing::warn!(
@@ -458,10 +534,11 @@ impl ShutdownReason {
     }
 }
 
-/// 等待停机触发；三条分支返回同一个 [`ShutdownReason`]，作用完全相同。
+/// 等待停机触发；各分支返回 [`ShutdownReason`]，作用完全相同。
 async fn shutdown_signal(
     signals: Signals,
     parent: sqarvo_parent_watch::Installed,
+    #[cfg(windows)] shutdown_event: Option<shutdown_event::ShutdownEvent>,
 ) -> ShutdownReason {
     let ctrl_c = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
@@ -469,14 +546,43 @@ async fn shutdown_signal(
         }
     };
 
+    #[cfg(windows)]
+    let platform_signal = {
+        let _ = signals;
+        wait_shutdown_event(shutdown_event)
+    };
+    #[cfg(not(windows))]
+    let platform_signal = async {
+        wait_terminate(signals).await;
+        ShutdownReason::Terminate
+    };
+
     tokio::select! {
         () = ctrl_c => ShutdownReason::Interrupt,
-        () = wait_terminate(signals) => ShutdownReason::Terminate,
+        reason = platform_signal => reason,
         pid = sqarvo_parent_watch::wait_until_gone(parent) => ShutdownReason::ParentGone(pid),
     }
 }
 
+#[cfg(windows)]
+async fn wait_shutdown_event(event: Option<shutdown_event::ShutdownEvent>) -> ShutdownReason {
+    if let Some(mut event) = event {
+        loop {
+            match event.is_signaled() {
+                Some(true) => return ShutdownReason::LauncherEvent,
+                Some(false) => tokio::time::sleep(Duration::from_millis(50)).await,
+                None => {
+                    tracing::warn!("Failed to wait for launcher shutdown event");
+                    break;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 /// 等待 SIGTERM；注册失败时永不返回（其余退出路径仍然有效）。
+#[cfg(not(windows))]
 async fn wait_terminate(signals: Signals) {
     #[cfg(unix)]
     match signals.terminate {
@@ -495,6 +601,24 @@ async fn wait_terminate(signals: Signals) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn launcher_requires_confirmed_cleanup() {
+        assert!(confirm_shutdown(true, 0).is_ok());
+        assert!(confirm_shutdown(false, 0).is_err());
+        assert!(confirm_shutdown(true, 1).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn distinguishes_live_and_closed_windows_loopback() {
+        let listener = LocalListener::bind_tcp(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let info = build_endpoint_info(&listener, &AuthToken::generate());
+        assert!(endpoint_still_listening(&info).unwrap());
+        drop(listener);
+        assert!(!endpoint_still_listening(&info).unwrap());
+    }
 
     fn path(raw: &str) -> PathBuf {
         PathBuf::from(raw)
@@ -543,6 +667,7 @@ mod tests {
 
     #[test]
     fn shutdown_reasons_are_distinct_and_keep_parent_pid() {
+        #[cfg(not(windows))]
         assert_ne!(ShutdownReason::Interrupt, ShutdownReason::Terminate);
         assert_eq!(
             ShutdownReason::ParentGone(4321),

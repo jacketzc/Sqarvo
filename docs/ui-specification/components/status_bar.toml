@@ -18,6 +18,7 @@ legacy_ref = "ui-behavior-contract.md §7（原章节已退役为指针，行为
 [[component]]
 id = "status_bar"
 parent = ""
+platform_notes.windows = "WPF 保留单行状态栏，沿用 status_height，内容切换不增加占位行。摘要和刷新时间按各自内容显示，两者均为空时淡化装饰并保留栏高。Objects 与未执行的草稿没有 SQL 派发或数据读取快照。MCP 状态未接入，不模拟权限或服务状态。"
 display_name = "状态栏"
 kind = "area"
 status = "active"

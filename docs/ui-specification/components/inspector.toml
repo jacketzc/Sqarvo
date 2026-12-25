@@ -16,6 +16,7 @@ legacy_ref = "ui-behavior-contract.md §6；workspace-model.md §5（原章节�
 [[component]]
 id = "inspector"
 parent = ""
+platform_notes.windows = "WPF 只读 Inspector 通过元数据服务读取字段与原文，正式 Analysis 只处理显示副本。隐藏时取消，快照冻结，系统剪贴板仅限手动验收。"
 display_name = "信息面板"
 kind = "area"
 status = "active"
@@ -50,6 +51,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_hidden_inspector_uses_lat
 [[component]]
 id = "inspector.header"
 parent = "inspector"
+platform_notes.windows = "对象图标与原名、类型与命名空间、连接显示名分行展示。名称用 font_inspector_identity，归属用 workspace.panelSecondary。宿主可后赋 ConnectionName，空值省略。更新名称只重建身份区，从面板打开的独立快照保留当时的名称。"
 display_name = "信息面板标题与对象身份"
 kind = "container"
 status = "active"
@@ -70,6 +72,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.empty"
+platform_notes.windows = "启动、无选择、分组和断开后保留信息面板标题，清除旧身份、字段与定义。"
 parent = "inspector"
 display_name = "空态（内容区留白）"
 kind = "container"
@@ -135,6 +138,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.catalog"
+platform_notes.windows = "库或 Schema 只显示当前身份与同会话、同命名空间已加载的树分组统计。未知项省略，已确认空组显示零，分页未完标明部分计数。复用既有读数，不扫描全库。"
 parent = "inspector"
 display_name = "库与 Schema 信息"
 kind = "container"
@@ -171,6 +175,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.pane_switch"
 parent = "inspector"
+platform_notes.windows = "WPF 等宽互斥按钮在 workspace.segmentTrack 上使用 workspace.segmentSelected 和 workspace.onSelected，高对比度使用系统高亮色对。鼠标选择不单独绘框，键盘导航使用单层焦点提示，遵循系统强制提示。下钻字段时隐藏，返回复用原信息页。"
 display_name = "信息／DDL 切换条"
 kind = "container"
 status = "active"
@@ -238,6 +243,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_preview_restore_and_more 
 [[component]]
 id = "inspector.object.info"
 parent = "inspector.object"
+platform_notes.windows = "只有当前对象的有效注释等已知事实才显示基本信息。表与视图不显示驱动，字段数来自 GetColumns。列默认展开，结构组默认折叠。组头和字段使用同一箭头槽及项目原件，数量与类型右对齐。组头使用 font_title 与 workspace.title。路径、类型、数量、主键图标和箭头使用工作区辅助前景，系统高对比度优先。"
 display_name = "对象信息分组"
 kind = "container"
 status = "active"
@@ -260,6 +266,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.info.children"
+platform_notes.windows = "表下的索引与触发器共用 ListNodes 的种类筛选和分页标记。完整读完且未截断时才显示各自数量。分页或重试不会重读成功的列和主键。此处只展示结构，不提供触发器定义下钻。"
 parent = "inspector.object.info"
 display_name = "索引、触发器与共同分页"
 kind = "container"
@@ -388,6 +395,7 @@ evidence = "test_14_inspector_no_cache.py::test_table_info_pages_retry_and_refre
 [[component]]
 id = "inspector.object.info.more"
 parent = "inspector.object.info"
+platform_notes.windows = "标题右侧原生 ContextMenu 仅提供刷新当前页，无适用动作时隐藏入口。切换目标、页面或字段详情时关闭菜单。"
 display_name = "信息面板更多操作"
 kind = "control"
 status = "active"
@@ -522,6 +530,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 [[component]]
 id = "inspector.object.info.columns.row"
 parent = "inspector.object.info.columns"
+platform_notes.windows = "虚拟化列表中整行按钮显示字段名与右对齐的类型。保留原生类型，空白回退到逻辑类型，未知类型随语言切换。只在 GetPrimaryKey 确认后于对应字段名旁显示 dialog-password-symbolic。"
 display_name = "字段入口"
 kind = "control"
 status = "active"
@@ -547,6 +556,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.info.pk"
+platform_notes.windows = "只对表读取主键，使用完整对象引用，按主键内 position 展示列名。成功空结果显示零，读取失败不推断主键或计数。"
 parent = "inspector.object.info"
 display_name = "主键分组"
 kind = "container"
@@ -563,6 +573,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_info_detail_and_ddl_snaps
 
 [[component]]
 id = "inspector.object.ddl"
+platform_notes.windows = "WPF 信息面板与独立快照共用只读定义视图。首次加载、刷新和换对象不建立选区、不请求焦点，局部关闭当前行装饰。支持键盘选择、复制选段和复制完整原文。普通查询编辑器独立配置。"
 parent = "inspector.object"
 display_name = "DDL 正文"
 kind = "container"
@@ -674,6 +685,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_restore_recovers_transact
 
 [[component]]
 id = "inspector.object.info.status"
+platform_notes.windows = "字段、主键、索引与触发器分页独立结算。失败时保留成功内容，隐藏面板或切换目标取消在途读取，迟到回复不得更新新对象。"
 parent = "inspector.object.info"
 display_name = "信息读取状态"
 kind = "container"

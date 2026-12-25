@@ -1,0 +1,14 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/Sqarvo.Core/Sqarvo.Core.csproj" />
+    <Project Path="src/Sqarvo.Desktop/Sqarvo.Desktop.csproj" />
+    <Project Path="src/Sqarvo.Infrastructure/Sqarvo.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Sqarvo.CoreTests/Sqarvo.CoreTests.csproj" />
+    <Project Path="tests/Sqarvo.IntegrationTests/Sqarvo.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

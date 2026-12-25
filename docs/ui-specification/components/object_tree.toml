@@ -15,6 +15,7 @@ legacy_ref = "ui-behavior-contract.md §2（原章节已退役为指针，行为
 
 [[component]]
 id = "object_tree"
+platform_notes.windows = "左栏只保留一个搜索框，固定在连接标题与档案列表之间。切换会话不移动输入框，刷新当前连接与重新读取档案仍为两个命令。连接反馈保留在标题行内，支持完整提示与无障碍通知。"
 parent = ""
 display_name = "对象树侧栏"
 kind = "area"
@@ -38,6 +39,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree"
+platform_notes.windows = "WPF 按服务端引用区分会话、库与 Schema。展开箭头沿用 pan-end 和 pan-down 原件，按 navigation_arrow_icon 在树槽内居中。树和 Objects 分开分页，刷新与筛选只清除归属失效的选择。"
 parent = "object_tree"
 display_name = "树本体"
 kind = "container"
@@ -95,6 +97,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row"
+platform_notes.windows = "连接与树行只在内容区缩进。选中行在所属列表含键盘焦点时使用品牌中间色，移焦后改用柔和色，悬停只影响当前未选行。键盘焦点提示独立，高对比度使用系统色。图标与正文共用前景。"
 parent = "object_tree.tree"
 display_name = "行模板（箭头 · 图标 · 名称 · 状态）"
 kind = "row"
@@ -119,6 +122,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row.expander"
+platform_notes.windows = "独立的原生 ToggleButton 绑定 IsExpanded，使用 tree_arrow_box 和 navigation_arrow_icon 对应的 tree.collapsed / tree.expanded。叶行保留对齐位置，箭头不占 Tab 顺序。收起父节点时保留子项选择，阻止 WPF 临时选中父项触发导航、预览或重读。"
 parent = "object_tree.tree.row"
 display_name = "行首箭头"
 kind = "control"
@@ -140,6 +144,7 @@ evidence = "test_04_tree.py::test_tree_navigation 验证三档密度下顶层无
 
 [[component]]
 id = "object_tree.tree.row.conn"
+platform_notes.windows = "按驱动复用 Linux connection_icon 的原件。名称完整且唯一时不重复提示，省略或重名时可读完整说明，保留连接名和状态的无障碍信息。"
 parent = "object_tree.tree.row"
 display_name = "连接行"
 kind = "row"
@@ -182,6 +187,7 @@ evidence = "test_04_tree.py::test_tree_navigation 验证三档密度的离线单
 
 [[component]]
 id = "object_tree.tree.row.catalog"
+platform_notes.windows = "选择有效库后保留库身份，即使表列表为空。只展开箭头不改变浏览范围。网格刷新不能清除当前树预览，分组与对象分别处理。"
 parent = "object_tree.tree.row"
 display_name = "库 / Schema 行"
 kind = "row"
@@ -214,6 +220,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.tree.row.group"
+platform_notes.windows = "WPF 按下分类正文时立即激活固定 Objects 并切换范围，重新按同一分类可返回固定页。箭头开合与方向键导航不切范围。新范围先清除旧行并显示加载状态，迟到的旧请求不能改写新页。"
 parent = "object_tree.tree.row"
 display_name = "资源分类行"
 kind = "row"
@@ -323,6 +330,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_filter_can_page_without_matches
 
 [[component]]
 id = "object_tree.search"
+platform_notes.windows = "搜索框与刷新按钮共用 objects_filter_height，沿用与 Objects 相同的搜索模板和 action.search 图标。本地匹配档案名、别名及各连接已加载的资源，按档案和会话区分同名对象。保留命中的父路径和已加载后代，清词恢复可用选择与原展开状态。组合输入期间保留已提交文字，清空与搜索快捷键不抢占输入。输入与清空不发请求，不切换 Objects 或查询目标。"
 parent = "object_tree"
 display_name = "对象树搜索区"
 kind = "container"
@@ -339,6 +347,7 @@ evidence = "test_04_tree.py::test_navigation_pointer_and_filter：在导航容�
 
 [[component]]
 id = "object_tree.search.box"
+platform_notes.windows = "原生 TextBox 在空值时显示用途提示，有词时提供可聚焦的清空按钮。点击清空或在输入框、清空按钮上按 Esc，焦点均回到输入框并恢复已加载树。"
 parent = "object_tree.search"
 display_name = "搜索输入框"
 kind = "control"
@@ -509,6 +518,7 @@ evidence = "隔离 test_05_disconnect.py::test_menu_driven_active_disconnect 验
 
 [[component]]
 id = "object_tree.ctx_menu.refresh_connection"
+platform_notes.windows = "WPF 导航刷新按钮按目录层级顺序重读已建立的页面，保留匹配命名空间的展开状态。跳过已释放或另有更新请求的层，后续刷新和销毁可终止旧队列。"
 parent = "object_tree.ctx_menu"
 display_name = "「刷新连接」"
 kind = "item"
@@ -741,6 +751,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.header.collapse_all"
+platform_notes.windows = "BrowserView.CollapseAll 仅收起已加载分支，保留树选择、预览对象和 Objects 的范围与筛选。搜索期间刷新当前层时保留同一命名空间的已加载子树，释放消失的分支。清空搜索本地恢复搜索前的展开状态。"
 parent = "object_tree.header"
 display_name = "全部折叠"
 kind = "control"
@@ -763,6 +774,7 @@ evidence = "tests/ui/linux/test_04_tree.py::test_navigation_pointer_and_filter�
 
 [[component]]
 id = "object_tree.header.more"
+platform_notes.windows = "WPF 标题栏更多菜单复用清除树选择命令，提供重新读取已保存连接的入口。远程搜索未接入。"
 parent = "object_tree.header"
 display_name = "导航更多菜单"
 kind = "control"

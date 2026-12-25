@@ -739,6 +739,7 @@ async fn schema_read_rejects_oversize_instead_of_returning_truncated_structure()
     );
 }
 
+#[cfg(unix)]
 fn view_target(name: &str) -> SchemaTarget {
     SchemaTarget {
         kind: SchemaKind::View,

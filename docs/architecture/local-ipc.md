@@ -38,13 +38,25 @@
   拒绝启动。端点文件里是 token，「先写出去、权限以后再说」等于把 token 交给同机
   其他用户。错误文案只保留分类与 Win32 错误码。
 - 写入顺序为创建带私有 DACL 的空临时文件、写入 token、`sync_all` 和原子 rename。
+- Windows 重写线的启动器使用显式的每实例端点路径。专属停机事件只用于请求
+  本实例退出，不能用于 RPC 认证。内部参数 `--shutdown-event` 要求同时传入
+  `--parent-pid`，句柄经继承白名单传递。详见
+  [ADR 0058](../decisions/0058-windows-companion-stop.md)。
+- WPF 启动器只启动应用目录中的 `sqarvo-backend.exe`。实例在当前用户的
+  LocalApplicationData 下创建私有 `Sqarvo-IPC` 目录，独占空的
+  `endpoint-N.json.owner` 文件直至子进程退出。该文件只分配槽位。Rust 仍独占
+  对应端点的发布锁，核对既有端点并按原有归属规则回收，空锁文件可复用。
+  Windows 的回环拒绝可能延迟数秒，探测最多等待五秒，超时不视为端口空闲。
+  WPF 按句柄核对文件权限、硬链接数、路径、PID、实例时间与协议及服务版本，
+  通过认证握手再派发请求。正常关闭还需确认进程成功退出、端点已移除。
 
 Named Pipe + ACL 仍是目标方案（可省掉 token 文件与端口），但需要与 gRPC 传输层
 组合验证。
 
-**Windows 侧验证状态**：端点发布、文件锁和 DACL 模块（包括 `cfg(windows)` 单测）
-已进行 Windows 目标的局部类型检查。后端全量 Windows 构建仍需要 Windows SDK。
-实际 ACL、拒绝硬链接及按句柄清理需要在 Windows 实机运行本地存储测试。
+**Windows 侧验证**：在带 Windows SDK 的本机运行
+`cargo test --manifest-path backend/Cargo.toml -p sqarvo-local-store --lib endpoint::`，
+覆盖发布权限、硬链接拒绝、保留未验证文件、按句柄清理和锁复用。启动器还须
+单独验证并行实例、父进程异常退出与正常停机，不能用存储单测代替。
 
 ## 会话 token
 

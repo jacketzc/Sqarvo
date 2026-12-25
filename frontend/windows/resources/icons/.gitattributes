@@ -1,0 +1,5 @@
+# Preserve upstream bytes, including the SHA-256 inputs recorded in map.tsv.
+adwaita/*.svg -text
+COPYRIGHT -text
+NOTICE.md -text
+map.tsv -text
