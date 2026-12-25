@@ -35,8 +35,13 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   `display.border` 使用 Fluent / 系统画刷。`display.background` 和 `display.surface`
   分别映射到 `Surfaces.xaml` 的工作底和面板主题 token。系统高对比度下改用系统底色，
   `display.highContrast` 为 Boolean。
-- 主操作使用 `brand.primary`，当前对象种类使用 `display.accent` 与 `brand.onMid`，
-  活动标签、布局和面板切换使用中性 `brand.pane`。
+- 工作区标题、正文和说明分别使用 `workspace.title`、`workspace.body`、`workspace.secondary`。
+  说明色在实际底色上合成一次，文本和图标不再叠加透明度。
+  活动标签和布局开关分别使用 `workspace.tabSelected`、`workspace.layoutSelected`。
+  信息面板分段在 `workspace.segmentTrack` 上叠加 `workspace.segmentSelected`。
+  三者选中前景使用 `workspace.onSelected`，高对比度切换为系统高亮色对。
+- 主操作使用 `brand.primary`，当前对象种类使用 `display.accent` 与 `brand.onMid`。
+  Objects 整行选择使用 `objects.selected` 和 `objects.onSelected`。
   连接列表与对象树分别判断 `IsKeyboardFocusWithin`。当前选中行在列表内有焦点时使用
   `display.accent` 与 `navigation.onActive`，移焦后使用 `navigation.inactive` 与
   `navigation.onInactive`。只有未选行使用 `navigation.hover` 与 `navigation.onHover`。

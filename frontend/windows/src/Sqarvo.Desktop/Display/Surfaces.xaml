@@ -5,4 +5,30 @@
     <SolidColorBrush x:Key="dark.panel" Color="#222226"/>
     <SolidColorBrush x:Key="light.workspace" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="light.panel" Color="#FAFAFB"/>
+
+    <!-- Workspace text and neutral states. Composite once on the owning surface.
+         The checked segment sits on the track, while the active tab sits on the panel. -->
+    <Color x:Key="dark.ink">#FFFFFF</Color>
+    <Color x:Key="light.ink">#202024</Color>
+    <SolidColorBrush x:Key="dark.title" Color="#F5F5F6"/>
+    <SolidColorBrush x:Key="light.title" Color="{StaticResource light.ink}"/>
+    <SolidColorBrush x:Key="dark.body" Color="#E3E3E6"/>
+    <Color x:Key="light.bodyInk">#323236</Color>
+    <SolidColorBrush x:Key="light.body" Color="{StaticResource light.bodyInk}"/>
+    <SolidColorBrush x:Key="dark.secondary" Color="{StaticResource dark.ink}" Opacity="0.62"/>
+    <SolidColorBrush x:Key="light.secondary" Color="{StaticResource light.bodyInk}" Opacity="0.82"/>
+
+    <!-- Linux theme.rs Tones, adjusted for the Windows panel and workspace layers. -->
+    <SolidColorBrush x:Key="dark.tabSelected" Color="{StaticResource dark.ink}" Opacity="0.18"/>
+    <SolidColorBrush x:Key="light.tabSelected" Color="{StaticResource light.ink}" Opacity="0.12"/>
+    <SolidColorBrush x:Key="dark.layoutSelected" Color="{StaticResource dark.ink}" Opacity="0.10"/>
+    <SolidColorBrush x:Key="light.layoutSelected" Color="{StaticResource light.ink}" Opacity="0.09"/>
+    <SolidColorBrush x:Key="dark.segmentTrack" Color="{StaticResource dark.ink}" Opacity="0.08"/>
+    <SolidColorBrush x:Key="light.segmentTrack" Color="{StaticResource light.ink}" Opacity="0.06"/>
+    <SolidColorBrush x:Key="dark.hover" Color="{StaticResource dark.ink}" Opacity="0.06"/>
+    <SolidColorBrush x:Key="light.hover" Color="{StaticResource light.ink}" Opacity="0.05"/>
+    <SolidColorBrush x:Key="dark.pressed" Color="{StaticResource dark.ink}" Opacity="0.24"/>
+    <SolidColorBrush x:Key="light.pressed" Color="{StaticResource light.ink}" Opacity="0.20"/>
+    <SolidColorBrush x:Key="dark.separator" Color="{StaticResource dark.ink}" Opacity="0.16"/>
+    <SolidColorBrush x:Key="light.separator" Color="{StaticResource light.ink}" Opacity="0.22"/>
 </ResourceDictionary>

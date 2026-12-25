@@ -270,8 +270,26 @@ public sealed class DisplayService : IDisposable
         Put("display.foreground", foreground);
         Put("display.secondary", Token("TextFillColorSecondaryBrush", SystemColors.WindowTextBrush));
         var scheme = dark ? "dark." : "light.";
-        Put("display.background", HighContrast ? SystemColors.WindowBrush : surfaces[scheme + "workspace"]);
-        Put("display.surface", HighContrast ? SystemColors.WindowBrush : surfaces[scheme + "panel"]);
+        Brush Surface(string role, Brush system) => HighContrast ? system : (Brush)surfaces[scheme + role];
+        Put("display.background", Surface("workspace", SystemColors.WindowBrush));
+        Put("display.surface", Surface("panel", SystemColors.WindowBrush));
+
+        // Scope these roles to workspace controls. Menus, editors, dialogs and the
+        // navigation selection keep their native and brand resources.
+        var body = Surface("body", SystemColors.WindowTextBrush);
+        Put("workspace.title", Surface("title", SystemColors.WindowTextBrush));
+        Put("workspace.body", body);
+        Put("workspace.secondary", Surface("secondary", SystemColors.WindowTextBrush));
+        Put("workspace.header", Surface("panel", SystemColors.ControlBrush));
+        Put("workspace.separator", Surface("separator", SystemColors.WindowTextBrush));
+        Put("workspace.hover", Surface("hover", SystemColors.ControlBrush));
+        Put("workspace.pressed", Surface("pressed", SystemColors.HighlightBrush));
+        Put("workspace.tabSelected", Surface("tabSelected", SystemColors.HighlightBrush));
+        Put("workspace.layoutSelected", Surface("layoutSelected", SystemColors.HighlightBrush));
+        Put("workspace.segmentTrack", Surface("segmentTrack", SystemColors.WindowBrush));
+        Put("workspace.segmentSelected", Surface("tabSelected", SystemColors.HighlightBrush));
+        Put("workspace.onSelected", Surface("title", SystemColors.HighlightTextBrush));
+
         Put("display.muted", Token("TextFillColorTertiaryBrush", SystemColors.WindowTextBrush));
         Put("display.disabled", Token("TextFillColorDisabledBrush", SystemColors.GrayTextBrush));
         Put("display.border", Token("DividerStrokeColorDefaultBrush", SystemColors.WindowTextBrush));
@@ -283,7 +301,7 @@ public sealed class DisplayService : IDisposable
         Put("brand.onHover", HighContrast ? SystemColors.HighlightTextBrush : palette.OnSoft);
         Put("objects.selected", HighContrast ? SystemColors.HighlightBrush : palette.Soft);
         Put("objects.onSelected", HighContrast ? SystemColors.HighlightTextBrush :
-            dark ? palette.OnSoft : foreground);
+            dark ? palette.OnSoft : body);
         // Navigation has distinct focus-within and hover states. Keep editor and grid
         // selection tokens independent of the tree's active/inactive transitions.
         Put("navigation.hover", HighContrast ? SystemColors.ControlBrush : palette.NavigationHover);
