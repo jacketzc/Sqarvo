@@ -16,6 +16,13 @@ using Sqarvo.Services.V1.Profiles;
 // Exercise the real shell without Loaded, service startup, user profiles or desktop input.
 internal static class ShellChecks
 {
+    private sealed class DetachedSource : PresentationSource
+    {
+        public override System.Windows.Media.Visual RootVisual { get; set; } = null!;
+        public override bool IsDisposed => false;
+        protected override System.Windows.Media.CompositionTarget GetCompositionTargetCore() => null!;
+    }
+
     // Hold only the page completion posted back to the UI, after the synthetic RPC has returned.
     private sealed class HeldCompletion : SynchronizationContext
     {
@@ -243,22 +250,41 @@ internal static class ShellChecks
         editor.Select(0, 6);
         var selection = editor.Position;
         // tabs.strip.tab.query — header feedback must leave capture and the draft to WPF.
-        draft.ApplyTemplate();
+        // Materialize the TabControl first, so its ItemContainerStyle is applied to the draft.
+        tabs.ApplyTemplate();
+        tabs.Measure((Size)window.FindResource("layout_reference_window"));
+        tabs.Arrange(new Rect(tabs.DesiredSize));
+        tabs.UpdateLayout();
         var header = (FrameworkElement)draft.Header;
         MouseButtonEventArgs LeftButton(RoutedEvent action) =>
             new(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = action };
-        foreach (var end in new MouseEventArgs[]
-        {
-            LeftButton(Mouse.PreviewMouseUpEvent),
-            new(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.LostMouseCaptureEvent }
-        })
+        var press = type.GetField("pressedTabFace", flags)!;
+        void CheckCancellation(string reason, Action<FrameworkElement> cancel)
         {
             header.RaiseEvent(LeftButton(Mouse.MouseDownEvent));
-            header.RaiseEvent(end);
-            if (draft.IsMouseCaptureWithin || !draft.IsSelected || tabs.Items.Count != 2 ||
-                !editor.IsCurrent(selection) || string.IsNullOrEmpty(AutomationProperties.GetItemStatus(draft)))
-                throw new InvalidOperationException("Draft changed after tab press and " + end.RoutedEvent.Name);
+            if (press.GetValue(window) is not FrameworkElement face)
+                throw new InvalidOperationException("Missing tab press before " + reason);
+            cancel(face);
+            if (press.GetValue(window) != null || draft.IsMouseCaptureWithin || !draft.IsSelected ||
+                tabs.Items.Count != 2 || !editor.IsCurrent(selection) ||
+                string.IsNullOrEmpty(AutomationProperties.GetItemStatus(draft)))
+                throw new InvalidOperationException("Tab gesture or draft did not recover after " + reason);
         }
+        CheckCancellation("Escape", _ => window.RaiseEvent(new KeyEventArgs(
+            Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent }));
+        CheckCancellation("disable", _ =>
+        {
+            draft.IsEnabled = false;
+            draft.ClearValue(UIElement.IsEnabledProperty);
+        });
+        CheckCancellation("unload", face => face.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent)));
+        CheckCancellation("release", _ => header.RaiseEvent(LeftButton(Mouse.PreviewMouseUpEvent)));
+        CheckCancellation("lost capture", _ => header.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,
+            Environment.TickCount) { RoutedEvent = Mouse.LostMouseCaptureEvent }));
+        CheckCancellation("leave", face => face.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,
+            Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent }));
+        Console.WriteLine("PASS tab press recovery, selection and dirty draft after six cancellation paths");
         display.SetTheme("light");
         display.SetLanguage("zh");
         if (tabs.Items.Count != 2 || tabs.SelectedIndex != 1 ||
