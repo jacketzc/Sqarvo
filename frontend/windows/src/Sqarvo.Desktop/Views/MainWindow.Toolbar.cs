@@ -27,7 +27,9 @@ public partial class MainWindow
 
     private void SetupCategories()
     {
-        Commands.Items.Add(new Separator());
+        var separator = new Separator();
+        ToolBar.SetOverflowMode(separator, OverflowMode.Never);
+        Commands.Items.Add(separator);
         foreach (var (kind, name) in new[]
         {
             (MetadataKind.Table, "tables"), (MetadataKind.View, "views"),
@@ -96,7 +98,7 @@ public partial class MainWindow
                 button.SetResourceReference(BackgroundProperty, "display.accent");
             }
             else button.Background = Brushes.Transparent;
-            button.SetResourceReference(ForegroundProperty, current ? "brand.onMid" : "display.foreground");
+            button.SetResourceReference(ForegroundProperty, current ? "brand.onMid" : "workspace.body");
         }
         Commands.Tag = activeCategory;
         UpdateTargetHint(targets);

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Sqarvo.Core.Editor;
 using Sqarvo.Core.Workspace;
@@ -60,30 +61,64 @@ internal static class ShellChecks
         var panes = (FrameworkElement)window.FindName("Panes");
         var navigation = (FrameworkElement)panes.FindName("Navigation");
         var inspector = (FrameworkElement)panes.FindName("Inspector");
+        // shell.layout, shell.toolbar.layout — the panel allocation and saved choice can differ.
+        ToggleButton Switch(string name) => (ToggleButton)layouts.FindName(name);
+        void CheckLayout(bool focused, string? folded = null)
+        {
+            if (Switch("FocusMode").IsChecked != focused)
+                throw new InvalidOperationException("Incorrect focus mode state");
+            foreach (var (name, pane, label) in new[]
+            {
+                ("Navigation", navigation, "shell.layout_navigation"),
+                ("Information", inspector, "shell.layout_inspector")
+            })
+            {
+                var button = Switch(name);
+                var help = display.Text(focused ? "shell.layout_exit_focus" :
+                    folded == name ? "shell.layout_space" : label);
+                if (button.IsChecked != (pane.Visibility == Visibility.Visible) ||
+                    AutomationProperties.GetName(button) != display.Text(label) ||
+                    !Equals(button.ToolTip, help) || AutomationProperties.GetHelpText(button) != help)
+                    throw new InvalidOperationException("Layout toggle state or explanation " + name);
+            }
+        }
         void Toggle(string name)
         {
-            var button = (System.Windows.Controls.Primitives.ToggleButton)layouts.FindName(name);
-            if (string.IsNullOrEmpty(AutomationProperties.GetName(button)) || !button.IsEnabled)
+            var button = Switch(name);
+            if (string.IsNullOrEmpty(AutomationProperties.GetName(button)) || !button.IsEnabled || !button.Focusable)
                 throw new InvalidOperationException("Layout action unavailable " + name);
             button.IsChecked = !button.IsChecked;
         }
         Toggle("FocusMode");
         if (navigation.Visibility != Visibility.Collapsed || inspector.Visibility != Visibility.Collapsed)
             throw new InvalidOperationException("Enter focus mode");
+        CheckLayout(true);
         Toggle("FocusMode");
+        CheckLayout(false);
         foreach (var name in new[] { "Navigation", "Information" })
         {
             Toggle(name);
             var pane = name == "Navigation" ? navigation : inspector;
             if (pane.Visibility != Visibility.Collapsed) throw new InvalidOperationException("Hide " + name);
+            CheckLayout(false);
             Toggle(name);
             if (pane.Visibility != Visibility.Visible) throw new InvalidOperationException("Show " + name);
+            CheckLayout(false);
+            Toggle("FocusMode");
+            CheckLayout(true);
+            Toggle(name);
+            if (pane.Visibility != Visibility.Visible) throw new InvalidOperationException("Leave focus via " + name);
+            CheckLayout(false);
         }
         Arrange(display.MinimumWorkArea("compact"));
+        CheckLayout(false, "Information");
+        Toggle("Information");
+        CheckLayout(false, "Navigation");
         Arrange(size);
+        CheckLayout(false);
         if (navigation.Visibility != Visibility.Visible || inspector.Visibility != Visibility.Visible)
             throw new InvalidOperationException("Restore panels");
-        Console.WriteLine("PASS main menu semantics, shared query command, three layout toggles and panel recovery");
+        Console.WriteLine("PASS main menu, shared query command, layout toggles, manual hide, focus exit, narrow panel priority and recovery");
     }
 
     public static async Task RunAsync(Window window, DisplayService display, MetadataReader reader)
@@ -125,6 +160,11 @@ internal static class ShellChecks
             throw new InvalidOperationException("Shared new draft command");
         if (window.FindName("CommandTarget") != null)
             throw new InvalidOperationException("Unexpected global target row");
+        // status_bar.row2 remains separate from shell.toolbar.target on the active page.
+        var statusBar = ((DockPanel)window.Content).Children.OfType<StatusBar>().Single();
+        if (AutomationProperties.GetAutomationId(statusBar) != "shell.status" ||
+            AutomationProperties.GetName(statusBar) != display.Text("shell.layout_status"))
+            throw new InvalidOperationException("Missing workspace status bar identity");
         var pages = (TabWorkspace)type.GetField("pages", flags)!.GetValue(window)!;
         var request = type.GetMethod("RequestDraft", flags)!;
         Task Category(MetadataKind kind, Func<string, bool> confirm) =>
@@ -162,6 +202,9 @@ internal static class ShellChecks
         void CheckHint(bool visible, params string[] parts)
         {
             var hint = LocalHint();
+            if (statusBar.Visibility != Visibility.Visible || statusBar.Items.OfType<StatusBarItem>()
+                .Any(item => item.Content is TextBlock text && AutomationProperties.GetAutomationId(text) == "shell.toolbar.target"))
+                throw new InvalidOperationException("Page target displaced the workspace status bar");
             var path = tabs.SelectedIndex == 0 &&
                 ((FrameworkElement)((TabItem)tabs.SelectedItem).Content).FindName("Scope") is TextBlock scope
                 ? scope.Text : "";
@@ -208,7 +251,9 @@ internal static class ShellChecks
             throw new InvalidOperationException("Theme change lost draft state");
         var list = (ContextMenu)type.GetMethod("BuildTabList", flags)!.Invoke(window, null)!;
         ((MenuItem)list.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        if (tabs.SelectedIndex != 0 || tabs.Items.Count != 2)
+        if (tabs.SelectedIndex != 0 || tabs.Items.Count != 2 ||
+            tabs.SelectedItem is not TabItem { Header: Viewbox } pinned ||
+            AutomationProperties.GetName(pinned) != "Objects" || AutomationProperties.GetAutomationId(pinned) != "objects.page")
             throw new InvalidOperationException("Return to fixed Objects tab");
         ((MenuItem)list.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         display.SetTheme("dark");
@@ -217,7 +262,7 @@ internal static class ShellChecks
             throw new InvalidOperationException("Draft undo after returning to the tab");
         tabs.SelectedItem = tabs.Items[0];
         display.SetLanguage("en");
-        Console.WriteLine("PASS shell toolbar, navigation menu, tab list, selection and undo across language and theme");
+        Console.WriteLine("PASS shell toolbar, navigation menu, status bar, pinned Objects, tab list, selection and undo across language and theme");
 
         // No client, store or database. The reader only has Host's in-memory RPC replies.
         object Make(Type t, params object?[] args) => Activator.CreateInstance(t,
@@ -329,7 +374,10 @@ internal static class ShellChecks
         var activeCategory = Command("shell.toolbar.views");
         ConstrainToolbar(Command("shell.toolbar.connect").DesiredSize.Width + create.DesiredSize.Width);
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        var toggle = (System.Windows.Controls.Primitives.ToggleButton)toolbar.Template.FindName("MoreCategories", toolbar);
+        var toggle = (ToggleButton)toolbar.Template.FindName("MoreCategories", toolbar);
+        if (ToolBar.GetIsOverflowItem(create) || ToolBar.GetIsOverflowItem(Command("shell.toolbar.connect")) ||
+            ToolBar.GetIsOverflowItem(toolbar.Items.OfType<Separator>().Single()))
+            throw new InvalidOperationException("Primary toolbar group entered category overflow");
         if (toggle.Visibility != Visibility.Visible ||
             !ToolBar.GetIsOverflowItem(activeCategory) ||
             AutomationProperties.GetItemStatus(toggle) != AutomationProperties.GetName(activeCategory))

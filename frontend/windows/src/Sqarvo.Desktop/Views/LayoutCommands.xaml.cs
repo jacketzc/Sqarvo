@@ -21,6 +21,7 @@ public partial class LayoutCommands : UserControl
 
     private void UpdateState(PanelFrame frame, bool focused)
     {
+        if (panels == null) return;
         // UIA TogglePattern changes checked state without invoking Click.
         reflectingLayout = true;
         try
@@ -31,10 +32,11 @@ public partial class LayoutCommands : UserControl
         }
         finally { reflectingLayout = false; }
         FocusMode.SetResourceReference(ContentProperty, focused ? "layout.exit_focus" : "layout.focus");
+        var preferences = panels.Preferences;
         Navigation.SetResourceReference(ToolTipProperty, focused ? "shell.layout_exit_focus" :
-            frame.Navigation > 0 ? "shell.layout_navigation" : "shell.layout_space");
+            preferences.Navigation && frame.Navigation == 0 ? "shell.layout_space" : "shell.layout_navigation");
         Information.SetResourceReference(ToolTipProperty, focused ? "shell.layout_exit_focus" :
-            frame.Inspector > 0 ? "shell.layout_inspector" : "shell.layout_space");
+            preferences.Inspector && frame.Inspector == 0 ? "shell.layout_space" : "shell.layout_inspector");
     }
 
     private void ToggleNavigation(object sender, RoutedEventArgs e)

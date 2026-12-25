@@ -32,6 +32,13 @@ public partial class MainWindow
 
     public static RoutedUICommand NewQuery { get; } = new();
 
+    // TabItem has no IsPressed property. Leave capture, selection and focus to WPF.
+    private void PressTab(object sender, MouseButtonEventArgs e) =>
+        ((Border)sender).SetResourceReference(Border.BackgroundProperty, "workspace.pressed");
+
+    private void ReleaseTab(object sender, MouseEventArgs e) =>
+        ((Border)sender).ClearValue(Border.BackgroundProperty);
+
     private ContextMenu BuildTabList()
     {
         var menu = new ContextMenu();
@@ -60,6 +67,7 @@ public partial class MainWindow
     private void SetupDrafts()
     {
         pages.Online(Guid.NewGuid());
+        tabs.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "WorkspaceTab");
         objects.Tag = pages.Objects;
         // Disconnect can replace the empty page after the selection notification.
         var content = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
@@ -95,6 +103,7 @@ public partial class MainWindow
         CommandBindings.Add(new CommandBinding(create, (_, _) => AddDraft(), (_, e) => e.CanExecute = !closing && !editing && !offline));
         InputBindings.Add(new KeyBinding(create, Key.T, ModifierKeys.Control));
         var button = ToolbarAction("new_query", "action.new_query");
+        button.SetResourceReference(MarginProperty, "gap_xl_end");
         queryAction = button;
         button.Command = create;
         Commands.Items.Add(button);
@@ -161,6 +170,10 @@ public partial class MainWindow
         header.Children.Add(icon);
         header.Children.Add(title);
         var close = ActionButton("tabs.tab_close", "tabs.tab_close", "action.close_tab");
+        // Use WorkspaceIcon's hit target inside the tab, without the toolbar height override.
+        close.ClearValue(HeightProperty);
+        close.SetResourceReference(MinHeightProperty, "min_target");
+        close.SetBinding(ForegroundProperty, new System.Windows.Data.Binding(nameof(Foreground)) { Source = tab });
         close.SetResourceReference(MarginProperty, "gap_xs_horizontal");
         header.Children.Add(close);
         tab.Header = header;
@@ -170,13 +183,14 @@ public partial class MainWindow
         DockPanel.SetDock(choose, Dock.Left);
         bar.Children.Add(choose);
         var status = LabelFor("tabs.query_unbound");
+        status.SetResourceReference(ForegroundProperty, "workspace.body");
         status.TextWrapping = TextWrapping.NoWrap;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         status.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = status });
         AutomationProperties.SetAutomationId(status, "query.unbound");
         var targetHint = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
-        targetHint.SetResourceReference(ForegroundProperty, "display.secondary");
+        targetHint.SetResourceReference(ForegroundProperty, "workspace.secondary");
         bar.Children.Add(new System.Windows.Controls.Primitives.UniformGrid
         {
             Rows = 1, Children = { status, targetHint }
@@ -188,7 +202,8 @@ public partial class MainWindow
         {
             bool dirty = editor.HasText;
             icon.SetResourceReference(ContentProperty, dirty ? "tab.unsaved" : "tab.query");
-            icon.SetResourceReference(ForegroundProperty, dirty ? "display.dirty" : "display.foreground");
+            if (dirty) icon.SetResourceReference(ForegroundProperty, "display.dirty");
+            else icon.ClearValue(ForegroundProperty);
             if (dirty) tab.SetResourceReference(AutomationProperties.ItemStatusProperty, "tabs.tab_unsaved");
             else tab.ClearValue(AutomationProperties.ItemStatusProperty);
         };

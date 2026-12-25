@@ -70,6 +70,7 @@
             </ControlTemplate.Triggers>
         </ControlTemplate>
         <Style x:Key="ConnectionMessage" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
@@ -86,7 +87,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="Background" Value="{DynamicResource display.neutral}"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="Margin" Value="{DynamicResource gap_xs_end}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
         </Style>
@@ -121,28 +122,33 @@
                 </MultiTrigger>
             </ControlTemplate.Triggers>
         </ControlTemplate>
-        <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+        <Style x:Key="WorkspaceTab" TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
             <Setter Property="MinHeight" Value="{DynamicResource tab_height}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
                         <Border x:Name="Face" BorderThickness="1" Padding="{DynamicResource tab_padding_h_horizontal}"
                                 Margin="{DynamicResource gap_xxs_end}" Background="Transparent"
-                                CornerRadius="{DynamicResource tab_radius_corners}">
+                                CornerRadius="{DynamicResource tab_radius_corners}"
+                                MouseLeftButtonDown="PressTab" PreviewMouseLeftButtonUp="ReleaseTab" MouseLeave="ReleaseTab">
                             <ContentPresenter ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource display.hover}"/>
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.hover}"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Face" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource brand.pane}"/>
-                                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                                <Setter TargetName="Face" Property="Background" Value="{DynamicResource workspace.tabSelected}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Face" Property="Background" Value="Transparent"/>
+                                <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -212,7 +218,7 @@
         </Border>
         <Border DockPanel.Dock="Top" Background="{DynamicResource display.surface}"
                 MinHeight="{DynamicResource toolbar_height}" Padding="{DynamicResource toolbar_padding_h_horizontal}"
-                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource display.border}"
+                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource workspace.separator}" UseLayoutRounding="True"
                 AutomationProperties.AutomationId="shell.toolbar" AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -223,11 +229,27 @@
                 <ToolBar x:Name="Commands" ToolBarTray.IsLocked="True" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
                          Padding="0" HorizontalAlignment="Left" VerticalAlignment="Center"
                          AutomationProperties.Name="{DynamicResource shell.toolbar_name}">
+                    <ToolBar.Resources>
+                        <Style x:Key="{x:Static ToolBar.SeparatorStyleKey}" TargetType="Separator">
+                            <Setter Property="Width" Value="1"/>
+                            <Setter Property="Height" Value="{DynamicResource min_target}"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="{DynamicResource gap_xl_end}"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Separator">
+                                        <Border Background="{DynamicResource workspace.separator}" SnapsToDevicePixels="True"/>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ToolBar.Resources>
                     <ToolBar.Template>
                         <ControlTemplate TargetType="ToolBar">
                             <DockPanel Background="Transparent">
                                 <ToggleButton x:Name="MoreCategories" DockPanel.Dock="Right" Visibility="Collapsed"
-                                              ClickMode="Press" MinHeight="{DynamicResource toolbar_button_height}"
+                                              ClickMode="Press" Height="{DynamicResource toolbar_button_height}"
+                                              Padding="0" Foreground="{DynamicResource workspace.body}"
                                               Template="{StaticResource CommandFace}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
                                               Width="{DynamicResource toolbar_button_height}" Content="{DynamicResource tree.more}"
                                               IsChecked="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
@@ -264,14 +286,16 @@
                 <views:LayoutCommands x:Name="LayoutButtons" Grid.Column="1" VerticalAlignment="Center"/>
             </Grid>
         </Border>
-        <StatusBar DockPanel.Dock="Bottom" MinHeight="{DynamicResource status_height}" Background="{DynamicResource display.surface}"
+        <StatusBar DockPanel.Dock="Bottom" Height="{DynamicResource status_height}" MinHeight="0" Background="{DynamicResource display.surface}"
                    Padding="{DynamicResource toolbar_padding_h_horizontal}" BorderThickness="0,1,0,0"
-                   BorderBrush="{DynamicResource display.border}" Foreground="{DynamicResource display.muted}"
+                   BorderBrush="{DynamicResource workspace.separator}" Foreground="{DynamicResource workspace.secondary}"
                    FontSize="{DynamicResource font_status}" AutomationProperties.AutomationId="shell.status"
                    AutomationProperties.Name="{DynamicResource shell.layout_status}">
             <StatusBar.ItemContainerStyle>
                 <Style TargetType="StatusBarItem" BasedOn="{StaticResource {x:Type StatusBarItem}}">
                     <Setter Property="Padding" Value="0"/>
+                    <Setter Property="MinHeight" Value="0"/>
+                    <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
                     <Setter Property="VerticalAlignment" Value="Center"/>
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding Content.Text, RelativeSource={RelativeSource Self}}" Value="">
@@ -280,8 +304,8 @@
                     </Style.Triggers>
                 </Style>
             </StatusBar.ItemContainerStyle>
-            <StatusBarItem><TextBlock x:Name="SqlSummary" /></StatusBarItem>
-            <StatusBarItem DockPanel.Dock="Right"><TextBlock x:Name="LastRefresh" /></StatusBarItem>
+            <StatusBarItem><TextBlock x:Name="SqlSummary" TextTrimming="CharacterEllipsis"/></StatusBarItem>
+            <StatusBarItem DockPanel.Dock="Right"><TextBlock x:Name="LastRefresh" TextTrimming="CharacterEllipsis"/></StatusBarItem>
         </StatusBar>
         <Grid>
             <Grid.ColumnDefinitions>
@@ -292,6 +316,7 @@
             <Border x:Name="Startup" Grid.Column="1" Background="{DynamicResource display.background}">
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                     <TextBlock x:Name="Stage" Text="{DynamicResource startup.loading_title}"
+                               Foreground="{DynamicResource workspace.title}"
                                AutomationProperties.LiveSetting="Polite" Margin="{DynamicResource gap_lg_all}"/>
                     <Button x:Name="Retry" Content="{DynamicResource shell.error_backend_retry}" Visibility="Collapsed"
                             AutomationProperties.AutomationId="shell.error.retry" Click="RetryStartup" HorizontalAlignment="Center"/>
