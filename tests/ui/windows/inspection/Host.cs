@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using Grpc.Core;
 using Sqarvo.Core.Editor;
@@ -709,6 +710,30 @@ internal sealed class Host : CallInvoker
             AutomationProperties.GetHelpText(First()) == display.Text("inspector.section_primary_key") &&
             AutomationProperties.GetName(First()) == "id · INTEGER", "accessible confirmed field key");
         var original = First();
+        // inspector.pane_switch, inspector.object.info.columns, inspector.object.info.columns.row.
+        // Drive the protected pressed state without pointer capture, a window or a click.
+        var info = Part<RadioButton>("Info");
+        var ddl = Part<RadioButton>("Ddl");
+        var header = (ToggleButton)fields.Template.FindName("HeaderSite", fields);
+        var pressed = typeof(ButtonBase).GetProperty(nameof(ButtonBase.IsPressed))!;
+        int beforePress = Requests;
+        view.Resources["display.highContrast"] = true;
+        foreach (ButtonBase button in new ButtonBase[] { ddl, info, header, original })
+        {
+            pressed.SetValue(button, true);
+            await Layout();
+            Require(info.IsChecked == true && ddl.IsChecked == false && fields.IsExpanded &&
+                AutomationProperties.GetItemStatus(fields) == "11" && Visible(Icon()) &&
+                AutomationProperties.GetName(original) == "id · INTEGER" &&
+                AutomationProperties.GetHelpText(original) == display.Text("inspector.section_primary_key") &&
+                !Visible(Part<FrameworkElement>("ColumnDetail")), "press alone preserves pane, group and key identity");
+            pressed.SetValue(button, false);
+        }
+        view.Resources.Remove("display.highContrast");
+        await Layout();
+        Require(Requests == beforePress && ReferenceEquals(original, First()) && info.IsChecked == true &&
+            fields.IsExpanded, "cancelled presses leave the loaded inspector intact");
+        Console.WriteLine("PASS inspector: cancelled segment, group and field presses with synthetic high contrast");
         await Run("RefreshAsync");
         await Layout();
         Require(ReferenceEquals(original, First()) && Visible(Icon()) && (calls, keyCalls, childCalls) == (2, 2, 2),

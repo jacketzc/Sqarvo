@@ -49,9 +49,39 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="Chevron" TargetType="ContentControl">
+        <Style x:Key="InspectorButton" TargetType="ButtonBase">
+            <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
+            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
+            <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
+            <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
+            <Style.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
+                        <Condition Binding="{Binding IsPressed, RelativeSource={RelativeSource Self}}" Value="True"/>
+                        <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- High contrast pairs every label and symbolic icon with the button's background.
+             Explicit normal-theme roles would otherwise mask its pressed foreground. -->
+        <Style x:Key="RowSecondary" TargetType="FrameworkElement">
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource workspace.secondary}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ButtonBase}}" Value="True">
+                    <Setter Property="TextElement.Foreground"
+                            Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ButtonBase}}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="RowTitle" TargetType="TextBlock" BasedOn="{StaticResource RowSecondary}">
+            <Setter Property="Foreground" Value="{DynamicResource workspace.title}"/>
+        </Style>
+        <Style x:Key="Chevron" TargetType="ContentControl" BasedOn="{StaticResource RowSecondary}">
             <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
             <Setter Property="Width" Value="{DynamicResource icon_box}"/>
             <Setter Property="Height" Value="{DynamicResource icon_box}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -59,12 +89,8 @@
         </Style>
         <!-- Keep the native button's focus and input handling. The content always receives
              the full row width, including under the Fluent toggle button theme. -->
-        <Style x:Key="InspectorRow" TargetType="ButtonBase">
-            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
-            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-            <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
+        <Style x:Key="InspectorRow" TargetType="ButtonBase" BasedOn="{StaticResource InspectorButton}">
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ButtonBase">
@@ -104,9 +130,9 @@
                                     <ContentControl DockPanel.Dock="Right" x:Name="Arrow" Style="{StaticResource Chevron}"/>
                                     <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding Tag}" VerticalAlignment="Center"
                                         FontWeight="{DynamicResource font_weight_ui_weight}"
-                                        Margin="{DynamicResource gap_sm_end}" Foreground="{DynamicResource workspace.secondary}"/>
+                                        Margin="{DynamicResource gap_sm_end}" Style="{StaticResource RowSecondary}"/>
                                     <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis"
-                                        ToolTip="{TemplateBinding Header}" Foreground="{DynamicResource workspace.title}"
+                                        ToolTip="{TemplateBinding Header}" Style="{StaticResource RowTitle}"
                                         Margin="{DynamicResource gap_sm_end}"
                                         VerticalAlignment="Center" FontSize="{DynamicResource font_title}"/>
                                 </DockPanel>
@@ -127,12 +153,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="PageButton" TargetType="RadioButton">
-            <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
-            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
-            <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
-            <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-            <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
+        <Style x:Key="PageButton" TargetType="RadioButton" BasedOn="{StaticResource InspectorButton}">
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}"/>
@@ -282,7 +303,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <DockPanel HorizontalAlignment="Left">
                                                     <ContentControl x:Name="KeyIcon" DockPanel.Dock="Right" Focusable="False"
-                                                        VerticalAlignment="Center" Foreground="{DynamicResource workspace.secondary}"
+                                                        VerticalAlignment="Center" Style="{StaticResource RowSecondary}"
                                                         Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
                                                         Content="{DynamicResource inspector.primary_key}"
                                                         ToolTip="{DynamicResource inspector.section_primary_key}"
@@ -303,7 +324,7 @@
                                                 <DockPanel Grid.Column="2">
                                                     <ContentControl DockPanel.Dock="Right" Style="{StaticResource Chevron}"/>
                                                     <TextBlock x:Name="FieldType" Tag="{DynamicResource data_page.type_fallback_unknown}"
-                                                        TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource workspace.secondary}"
+                                                        TextAlignment="Right" VerticalAlignment="Center" Style="{StaticResource RowSecondary}"
                                                         TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}">
                                                         <TextBlock.Text>
                                                             <MultiBinding Converter="{StaticResource ColumnTypeLabel}">
