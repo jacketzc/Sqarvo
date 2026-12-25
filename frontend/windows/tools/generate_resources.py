@@ -30,7 +30,8 @@ WINDOWS = Path(__file__).with_name("icons.windows.toml")
 REQUIRED_ART = {"designer.delete", "designer.ddl_preview", "designer.save",
                 "inspector.collapsed", "inspector.expanded"}
 EXTRA_ADWAITA = {"layout.exit_focus", "tree.collapsed", "tree.expanded", "inspector.fullscreen",
-                 "inspector.primary_key", "action.copy", "action.open_window", "action.back"}
+                 "inspector.primary_key", "action.copy", "action.open_window", "action.back",
+                 "action.search"}
 
 
 def read(path):

@@ -101,7 +101,7 @@ class CatalogTests(unittest.TestCase):
         with (THEME / "map.tsv").open(encoding="utf-8", newline="") as stream:
             rows = list(csv.DictReader(stream, delimiter="\t"))
         registry = {e["id"]: e["linux"] for e in self.registry["icon"]}
-        self.assertEqual(len(rows), 72)
+        self.assertEqual(len(rows), 73)
         self.assertEqual(len(registry), 62)
         self.assertTrue(registry.keys() <= {row["semantic_id_or_context"] for row in rows})
         registry["tree.group.functions"] = registry["object.function"]  # KindGroup::icon
@@ -120,9 +120,11 @@ class CatalogTests(unittest.TestCase):
             originals[path] = ET.parse(path)
             if "context only" not in row["evidence"]:
                 sources[key] = path
-        self.assertEqual(len(originals), 30)
+        self.assertEqual(len(originals), 31)
         self.assertEqual(set(originals), set((THEME / "adwaita").glob("*.svg")))
-        self.assertEqual(len(sources), 40)
+        self.assertEqual(len(sources), 41)
+        # object_tree.search.box and objects_page.filter share the SearchEntry original.
+        self.assertEqual(sources["action.search"], THEME / "adwaita/system-search-symbolic.svg")
         sources["inspector.fullscreen"] = sources["action.open_window"]
         sources["inspector.primary_key"] = THEME / "adwaita/dialog-password-symbolic.svg"
         for path, original in originals.items():
@@ -160,13 +162,14 @@ class CatalogTests(unittest.TestCase):
                 raise FileNotFoundError(missing)
             return vector(path, **kwargs)
 
-        for missing in ("sqarvo-phase3-object-create-20-symbolic.svg", "pan-down-symbolic.svg"):
+        for missing in ("sqarvo-phase3-object-create-20-symbolic.svg", "pan-down-symbolic.svg",
+                        "system-search-symbolic.svg"):
             with patch.object(gen, "vector", read_vector), self.assertRaisesRegex(FileNotFoundError, missing):
                 gen.generate()
 
     def test_incomplete_mapping_or_metric_is_rejected(self):
         for group, key in (("extra_svg", "designer.save"), ("extra_adwaita", "inspector.fullscreen"),
-                           ("extra_adwaita", "action.copy")):
+                           ("extra_adwaita", "action.copy"), ("extra_adwaita", "action.search")):
             windows = gen.read(gen.WINDOWS)
             del windows[group][key]
             with self.assertRaises(ValueError):

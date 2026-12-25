@@ -12,6 +12,8 @@
 "tree.expanded" = "pan-down-symbolic"
 "action.back" = "go-previous-symbolic"
 "action.copy" = "edit-copy-symbolic"
+# GtkSearchEntry in tree.rs and tabs.rs uses the shared icon_box (theme.rs).
+"action.search" = "system-search-symbolic"
 "layout.exit_focus" = "view-fullscreen-symbolic"
 "inspector.fullscreen" = "view-fullscreen-symbolic"
 "inspector.primary_key" = "dialog-password-symbolic"
