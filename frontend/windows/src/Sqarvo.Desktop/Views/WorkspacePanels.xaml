@@ -3,6 +3,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     AutomationProperties.AutomationId="shell.layout"
     AutomationProperties.Name="{DynamicResource shell.layout_workspace}">
+    <UserControl.Resources>
+        <!-- Paint the entire column even when its content is empty or shorter than the pane. -->
+        <ControlTemplate x:Key="PaneSurface" TargetType="ContentControl">
+            <Border Background="{TemplateBinding Background}">
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+        </ControlTemplate>
+    </UserControl.Resources>
     <Grid x:Name="Panels" SizeChanged="Reflow" UseLayoutRounding="True">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="LeftPane" Width="Auto" />
@@ -12,26 +21,30 @@
             <ColumnDefinition x:Name="RightPane" Width="Auto" />
         </Grid.ColumnDefinitions>
         <ContentControl x:Name="Navigation" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-            Background="{DynamicResource display.surface}" Foreground="{DynamicResource display.foreground}"
+            Template="{StaticResource PaneSurface}" Background="{DynamicResource display.surface}"
+            Foreground="{DynamicResource workspace.body}"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}" />
         <GridSplitter Grid.Column="1" x:Name="NavigationSplitter"
             AutomationProperties.Name="{DynamicResource shell.layout_navigation}"
             ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch"
             ShowsPreview="True" DragCompleted="FinishDrag" MouseDoubleClick="ResetWidth" PreviewKeyDown="ResizeKey" />
         <ContentControl Grid.Column="2" x:Name="Workspace" HorizontalContentAlignment="Stretch"
-            VerticalContentAlignment="Stretch" />
+            Template="{StaticResource PaneSurface}" Background="{DynamicResource display.background}"
+            Foreground="{DynamicResource workspace.body}" VerticalContentAlignment="Stretch" />
         <GridSplitter Grid.Column="3" x:Name="InspectorSplitter"
             AutomationProperties.Name="{DynamicResource shell.layout_inspector}"
             ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" HorizontalAlignment="Stretch"
             ShowsPreview="True" DragCompleted="FinishDrag" MouseDoubleClick="ResetWidth" PreviewKeyDown="ResizeKey" />
         <ContentControl Grid.Column="4" x:Name="Inspector" HorizontalContentAlignment="Stretch"
-            Background="{DynamicResource display.surface}" Foreground="{DynamicResource display.foreground}"
+            Template="{StaticResource PaneSurface}" Background="{DynamicResource display.surface}"
+            Foreground="{DynamicResource workspace.body}"
             VerticalContentAlignment="Stretch" AutomationProperties.Name="{DynamicResource shell.layout_inspector}">
             <Grid x:Name="EmptyInspector" VerticalAlignment="Top" Margin="{DynamicResource gap_sm_horizontal}"
                   MinHeight="{DynamicResource navigation_header_height}" AutomationProperties.AutomationId="inspector"
                   AutomationProperties.Name="{DynamicResource inspector.title_panel}">
                 <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"
                            AutomationProperties.AutomationId="inspector.empty" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource workspace.title}"
                            FontWeight="{DynamicResource font_weight_ui_weight}" FontSize="{DynamicResource font_ui}"/>
             </Grid>
         </ContentControl>

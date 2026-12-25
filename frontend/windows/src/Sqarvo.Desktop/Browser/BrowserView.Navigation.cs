@@ -142,10 +142,12 @@ public sealed partial class BrowserView
         root.Resources.MergedDictionaries.Add(panel.Resources);
         root.SetResourceReference(TextBlock.FontFamilyProperty, "display.fontFamily");
         root.SetResourceReference(FrameworkElement.LanguageProperty, "display.language");
-        root.SetResourceReference(TextBlock.ForegroundProperty, "display.foreground");
+        root.SetResourceReference(TextBlock.ForegroundProperty, "workspace.body");
         AutomationProperties.SetAutomationId(root, "object_tree");
         if (localSearch != null)
         {
+            // The standalone browser has no WorkspacePanels host to paint its sidebar.
+            root.SetResourceReference(Panel.BackgroundProperty, "display.surface");
             localSearch.Mount(root);
             localSearch.Refresh.Click += async (_, _) => { if (!disposed) await LoadAsync(default); };
             localSearch.Box.TextChanged += (_, _) => FilterLoaded(localSearch.Box.Text.Trim(), false);
@@ -155,7 +157,7 @@ public sealed partial class BrowserView
         AutomationProperties.SetAutomationId(tree, "object_tree.tree");
         tree.SetResourceReference(AutomationProperties.NameProperty, "object_tree.tree_name");
         tree.SetResourceReference(Control.FontSizeProperty, "font_ui");
-        tree.SetResourceReference(Control.BackgroundProperty, "display.surface");
+        tree.Background = System.Windows.Media.Brushes.Transparent;
         tree.BorderThickness = tree.Padding = default;
         ScrollViewer.SetHorizontalScrollBarVisibility(tree, ScrollBarVisibility.Disabled);
         tree.SelectedItemChanged += async (_, e) =>
@@ -422,13 +424,11 @@ public sealed partial class BrowserView
     {
         var image = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center };
         image.SetResourceReference(ContentControl.ContentProperty, icon);
-        image.SetResourceReference(FrameworkElement.MarginProperty, "gap_xs_end");
+        image.SetResourceReference(FrameworkElement.MarginProperty, "gap_sm_end");
         var header = new DockPanel { Background = System.Windows.Media.Brushes.Transparent };
         header.Children.Add(image);
         var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis };
-        if (tag is Scope or MetadataObject { Kind: MetadataKind.Catalog or MetadataKind.Schema })
-            label.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_cell_weight");
         header.Children.Add(label);
         var row = new NavigationItem(this, label) { Header = header, Tag = tag };
         row.SetResourceReference(FrameworkElement.StyleProperty, typeof(TreeViewItem));

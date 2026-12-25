@@ -88,6 +88,7 @@ public partial class MainWindow
         foreach (var button in new[] { navigationMore, collapseAll })
         {
             DockPanel.SetDock(button, Dock.Right);
+            button.VerticalAlignment = VerticalAlignment.Center;
             button.SetResourceReference(HeightProperty, "navigation_header_button");
             button.SetResourceReference(WidthProperty, "navigation_header_button");
             heading.Children.Add(button);
@@ -98,11 +99,14 @@ public partial class MainWindow
         title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
         title.Margin = default;
+        title.SetResourceReference(ForegroundProperty, "workspace.title");
+        title.SetResourceReference(FontSizeProperty, "font_ui");
         title.SetResourceReference(FontWeightProperty, "font_weight_ui_weight");
         heading.Children.Add(title);
         DockPanel.SetDock(heading, Dock.Top);
         navigation.Children.Add(heading);
         connectionMessage.SetResourceReference(StyleProperty, "ConnectionMessage");
+        connectionMessage.SetResourceReference(ForegroundProperty, "workspace.secondary");
         AutomationProperties.SetLiveSetting(connectionMessage, AutomationLiveSetting.Polite);
         // Keep transient feedback inside the existing header, above the saved profiles.
         heading.Children.Add(connectionMessage);
@@ -114,7 +118,7 @@ public partial class MainWindow
         DockPanel.SetDock(connections, Dock.Top);
         connections.SetResourceReference(MaxHeightProperty, "workspace_target_height");
         connections.BorderThickness = connections.Padding = new Thickness(0);
-        connections.SetResourceReference(BackgroundProperty, "display.surface");
+        connections.Background = Brushes.Transparent;
         ScrollViewer.SetHorizontalScrollBarVisibility(connections, ScrollBarVisibility.Disabled);
         navigation.Children.Add(connections);
         navigation.Children.Add(explorer);
@@ -379,7 +383,13 @@ public partial class MainWindow
         if (profiles.TryGetValue(profile.Id, out var previous)) RemoveProfile(previous);
         profiles[profile.Id] = profile;
         var header = new DockPanel();
-        var online = new System.Windows.Shapes.Ellipse { Visibility = Visibility.Hidden };
+        // ProfileRow owns the trailing inset. Reserve the same slot while disconnected.
+        var online = new System.Windows.Shapes.Ellipse
+        {
+            Visibility = Visibility.Hidden,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
         online.SetResourceReference(WidthProperty, "status_dot_diameter");
         online.SetResourceReference(HeightProperty, "status_dot_diameter");
         online.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "display.online");
@@ -399,7 +409,6 @@ public partial class MainWindow
         header.Children.Add(image);
         var name = new TextBlock { Text = profile.Name, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center };
-        name.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
         name.SetResourceReference(MarginProperty, "gap_sm_end");
         header.Children.Add(name);
         var item = new ProfileItem(online, name) { Header = header, Tag = profile };
