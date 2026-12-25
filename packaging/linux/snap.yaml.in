@@ -1,0 +1,46 @@
+name: sqarvo
+version: '@VERSION@'
+architectures: [amd64]
+base: core26
+grade: stable
+confinement: strict
+license: Apache-2.0
+summary: Browse databases, edit tables and run SQL
+description: |
+  Sqarvo is a lightweight, open source native database client. Explore schemas,
+  save queries and edit data with SQLite, MariaDB, MySQL and PostgreSQL.
+  This snap does not include the Microsoft SQL Server driver.
+  To save passwords, run sudo snap connect sqarvo:password-manager-service
+  and restart Sqarvo and any running MCP processes.
+environment:
+  LD_LIBRARY_PATH: $SNAP/usr/lib/x86_64-linux-gnu
+  XDG_CONFIG_HOME: $SNAP_USER_DATA/.config
+  XDG_DATA_HOME: $SNAP_USER_DATA/.local/share
+plugs:
+  gnome-core26:
+    interface: content
+    target: $SNAP/gnome-platform
+    default-provider: gnome-core26
+  gpu-2604:
+    interface: content
+    target: $SNAP/gpu-2604
+    default-provider: mesa-2604
+slots:
+  application:
+    interface: dbus
+    bus: session
+    name: io.sqarvo.Sqarvo.Snap
+apps:
+  sqarvo:
+    command: bin/launch
+    slots: [application]
+    environment:
+      SNAP_DESKTOP_RUNTIME: $SNAP/gnome-platform
+      GTK_USE_PORTAL: '1'
+    plugs: [desktop, desktop-legacy, wayland, x11, opengl, home, network, network-bind, password-manager-service]
+  mcp:
+    command: bin/sqarvo-mcp
+    plugs: [home, network, network-bind, password-manager-service]
+layout:
+  /usr/libexec/glycin-loaders:
+    bind: $SNAP/gnome-platform/usr/libexec/glycin-loaders

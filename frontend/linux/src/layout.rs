@@ -993,6 +993,177 @@ pub fn clamp_inspector(width: i32) -> i32 {
     metrics().clamp_inspector(width)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Navigation = 0,
+    Inspector = 1,
+}
+
+impl Panel {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelPreferences {
+    // Widths are stored in Compact units, even while operating at another density.
+    pub preferred: [i32; 2],
+    pub shown: [bool; 2],
+}
+
+impl Default for PanelPreferences {
+    fn default() -> Self {
+        let m = Metrics::for_tier(Tier::Compact);
+        Self {
+            preferred: [m.sidebar_width, m.inspector_width],
+            shown: [true; 2],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PanelLayout {
+    pub preferences: PanelPreferences,
+    pub focus: bool,
+    pub priority: Option<Panel>,
+    pub folded: [bool; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Allocation {
+    pub panels: [i32; 2],
+    pub workspace: i32,
+}
+
+impl PanelLayout {
+    pub fn preferred(self, tier: Tier) -> [i32; 2] {
+        let m = Metrics::for_tier(tier);
+        let defaults = PanelPreferences::default().preferred;
+        let explicit = [m.sidebar_width, m.inspector_width];
+        let [left, right] = std::array::from_fn(|i| {
+            let preferred = self.preferences.preferred[i];
+            if preferred == defaults[i] {
+                explicit[i]
+            } else {
+                crate::window_state::rescale(preferred, Tier::Compact, tier)
+            }
+        });
+        [m.clamp_sidebar(left), m.clamp_inspector(right)]
+    }
+
+    pub fn request(&mut self, panel: Panel) {
+        self.focus = false;
+        let i = panel.index();
+        self.preferences.shown[i] = true;
+        self.folded[i] = false;
+        self.priority = Some(panel);
+    }
+
+    pub fn toggle(&mut self, panel: Panel, actual: Allocation) {
+        let i = panel.index();
+        if !self.focus && actual.panels[i] > 0 {
+            self.preferences.shown[i] = false;
+            self.folded[i] = false;
+            if self.priority == Some(panel) {
+                self.priority = None;
+            }
+        } else {
+            self.request(panel);
+        }
+    }
+
+    pub fn set_preferred(&mut self, panel: Panel, width: i32, tier: Tier) {
+        self.preferences.preferred[panel.index()] =
+            crate::window_state::rescale(width, tier, Tier::Compact);
+    }
+
+    pub fn drag(
+        &mut self,
+        panel: Panel,
+        requested: i32,
+        width: i32,
+        tier: Tier,
+        actual: Allocation,
+    ) -> Allocation {
+        let m = Metrics::for_tier(tier);
+        let i = panel.index();
+        let other = 1 - i;
+        let min = [m.sidebar_min, m.inspector_min];
+        let max = [m.sidebar_max, m.inspector_max];
+        let reserved = if actual.panels[other] > 0 {
+            min[other] + m.panel_handle
+        } else {
+            0
+        };
+        let limit =
+            (width - m.workspace_target_width - m.panel_handle - reserved).clamp(min[i], max[i]);
+        let requested = requested.clamp(min[i], limit);
+        self.set_preferred(panel, requested, tier);
+        let mut panels = actual.panels;
+        panels[i] = requested;
+        if panels[other] > 0 {
+            panels[other] = self.preferred(tier)[other]
+                .min(width - m.workspace_target_width - 2 * m.panel_handle - requested)
+                .max(min[other]);
+        }
+        let workspace = (width
+            - panels
+                .iter()
+                .filter(|&&p| p > 0)
+                .map(|p| p + m.panel_handle)
+                .sum::<i32>())
+        .max(0);
+        Allocation { panels, workspace }
+    }
+
+    pub fn solve(&mut self, width: i32, tier: Tier) -> Allocation {
+        let width = width.max(0);
+        if self.focus {
+            return Allocation {
+                workspace: width,
+                ..Allocation::default()
+            };
+        }
+        let m = Metrics::for_tier(tier);
+        let preferred = self.preferred(tier);
+        let min = [m.sidebar_min, m.inspector_min];
+        if self.preferences.shown == [true; 2]
+            && width
+                >= m.workspace_target_width
+                    + preferred[0]
+                    + min[1]
+                    + 2 * m.panel_handle
+                    + m.panel_recovery
+        {
+            self.priority = None;
+        }
+        let order = if self.priority == Some(Panel::Inspector) {
+            [1, 0]
+        } else {
+            [0, 1]
+        };
+        let mut panels = [0; 2];
+        let mut remaining = width;
+        for i in order {
+            if !self.preferences.shown[i] {
+                continue;
+            }
+            let available = remaining - m.workspace_target_width - m.panel_handle;
+            let restoring = self.folded[i] && self.priority.map(Panel::index) != Some(i);
+            if available >= min[i] + if restoring { m.panel_recovery } else { 0 } {
+                panels[i] = available.min(preferred[i]);
+                remaining -= panels[i] + m.panel_handle;
+            }
+            self.folded[i] = panels[i] == 0;
+        }
+        Allocation {
+            panels,
+            workspace: remaining,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1354,176 +1525,5 @@ mod tests {
         // 状态栏 24 高的行里装得下按钮高度。
         const { assert!(ICON_BUTTON_HEIGHT == MIN_TARGET) };
         const { assert!(ICON_BUTTON_HEIGHT <= ROW_HEIGHT_TREE) };
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Panel {
-    Navigation = 0,
-    Inspector = 1,
-}
-
-impl Panel {
-    pub const fn index(self) -> usize {
-        self as usize
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PanelPreferences {
-    // Widths are stored in Compact units, even while operating at another density.
-    pub preferred: [i32; 2],
-    pub shown: [bool; 2],
-}
-
-impl Default for PanelPreferences {
-    fn default() -> Self {
-        let m = Metrics::for_tier(Tier::Compact);
-        Self {
-            preferred: [m.sidebar_width, m.inspector_width],
-            shown: [true; 2],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PanelLayout {
-    pub preferences: PanelPreferences,
-    pub focus: bool,
-    pub priority: Option<Panel>,
-    pub folded: [bool; 2],
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Allocation {
-    pub panels: [i32; 2],
-    pub workspace: i32,
-}
-
-impl PanelLayout {
-    pub fn preferred(self, tier: Tier) -> [i32; 2] {
-        let m = Metrics::for_tier(tier);
-        let defaults = PanelPreferences::default().preferred;
-        let explicit = [m.sidebar_width, m.inspector_width];
-        let [left, right] = std::array::from_fn(|i| {
-            let preferred = self.preferences.preferred[i];
-            if preferred == defaults[i] {
-                explicit[i]
-            } else {
-                crate::window_state::rescale(preferred, Tier::Compact, tier)
-            }
-        });
-        [m.clamp_sidebar(left), m.clamp_inspector(right)]
-    }
-
-    pub fn request(&mut self, panel: Panel) {
-        self.focus = false;
-        let i = panel.index();
-        self.preferences.shown[i] = true;
-        self.folded[i] = false;
-        self.priority = Some(panel);
-    }
-
-    pub fn toggle(&mut self, panel: Panel, actual: Allocation) {
-        let i = panel.index();
-        if !self.focus && actual.panels[i] > 0 {
-            self.preferences.shown[i] = false;
-            self.folded[i] = false;
-            if self.priority == Some(panel) {
-                self.priority = None;
-            }
-        } else {
-            self.request(panel);
-        }
-    }
-
-    pub fn set_preferred(&mut self, panel: Panel, width: i32, tier: Tier) {
-        self.preferences.preferred[panel.index()] =
-            crate::window_state::rescale(width, tier, Tier::Compact);
-    }
-
-    pub fn drag(
-        &mut self,
-        panel: Panel,
-        requested: i32,
-        width: i32,
-        tier: Tier,
-        actual: Allocation,
-    ) -> Allocation {
-        let m = Metrics::for_tier(tier);
-        let i = panel.index();
-        let other = 1 - i;
-        let min = [m.sidebar_min, m.inspector_min];
-        let max = [m.sidebar_max, m.inspector_max];
-        let reserved = if actual.panels[other] > 0 {
-            min[other] + m.panel_handle
-        } else {
-            0
-        };
-        let limit =
-            (width - m.workspace_target_width - m.panel_handle - reserved).clamp(min[i], max[i]);
-        let requested = requested.clamp(min[i], limit);
-        self.set_preferred(panel, requested, tier);
-        let mut panels = actual.panels;
-        panels[i] = requested;
-        if panels[other] > 0 {
-            panels[other] = self.preferred(tier)[other]
-                .min(width - m.workspace_target_width - 2 * m.panel_handle - requested)
-                .max(min[other]);
-        }
-        let workspace = (width
-            - panels
-                .iter()
-                .filter(|&&p| p > 0)
-                .map(|p| p + m.panel_handle)
-                .sum::<i32>())
-        .max(0);
-        Allocation { panels, workspace }
-    }
-
-    pub fn solve(&mut self, width: i32, tier: Tier) -> Allocation {
-        let width = width.max(0);
-        if self.focus {
-            return Allocation {
-                workspace: width,
-                ..Allocation::default()
-            };
-        }
-        let m = Metrics::for_tier(tier);
-        let preferred = self.preferred(tier);
-        let min = [m.sidebar_min, m.inspector_min];
-        if self.preferences.shown == [true; 2]
-            && width
-                >= m.workspace_target_width
-                    + preferred[0]
-                    + min[1]
-                    + 2 * m.panel_handle
-                    + m.panel_recovery
-        {
-            self.priority = None;
-        }
-        let order = if self.priority == Some(Panel::Inspector) {
-            [1, 0]
-        } else {
-            [0, 1]
-        };
-        let mut panels = [0; 2];
-        let mut remaining = width;
-        for i in order {
-            if !self.preferences.shown[i] {
-                continue;
-            }
-            let available = remaining - m.workspace_target_width - m.panel_handle;
-            let restoring = self.folded[i] && self.priority.map(Panel::index) != Some(i);
-            if available >= min[i] + if restoring { m.panel_recovery } else { 0 } {
-                panels[i] = available.min(preferred[i]);
-                remaining -= panels[i] + m.panel_handle;
-            }
-            self.folded[i] = panels[i] == 0;
-        }
-        Allocation {
-            panels,
-            workspace: remaining,
-        }
     }
 }

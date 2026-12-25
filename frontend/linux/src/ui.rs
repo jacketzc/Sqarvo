@@ -2959,7 +2959,7 @@ impl Workspace {
                     tree_slot
                         .borrow()
                         .as_ref()
-                        .map_or_else(|| TreeSelection::None, |tree| tree.current_selection())
+                        .map_or(TreeSelection::None, |tree| tree.current_selection())
                 });
                 let browse_session = match &pin {
                     crate::tabs::TabPin::QueryCatalog {

@@ -833,8 +833,9 @@ async fn count_rows(
     // 先 pin 住查询 future 再套超时：`tokio::time::timeout` 超时会 drop 传入的 future，
     // 而 mysql_async 的连接在语句跑到一半时被 drop 会留下只读了一半的结果集。这里
     // 传 `&mut`，超时后仍能先把 KILL 发出去、再把同一个 future 读到结束。
-    let mut query =
-        Box::pin(conn.exec_first::<u64, _, _>(&sql, Params::Positional(filter.params.clone())));
+    let mut query = std::pin::pin!(
+        conn.exec_first::<u64, _, _>(&sql, Params::Positional(filter.params.clone()))
+    );
     match tokio::time::timeout(timeout, query.as_mut()).await {
         Ok(Ok(Some(count))) => Ok((Some(count), TotalKind::Exact, false)),
         Ok(Ok(None)) => Err(Error::internal("COUNT(*) returned no result")),

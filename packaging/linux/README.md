@@ -368,3 +368,32 @@ flock -w 900 /tmp/sqarvo-agent-gui.lock -c '
   为空目录 0700）——实测行为，不是打包问题。
 
 打包产物必须在目标发行版上实际安装并启动验证后才能标记为可用。
+
+## Ubuntu 26.04 amd64 Snap
+
+在干净的源码提交上，使用同提交的 Linux tar 和同目录的 SHA-256 清单。
+构建机需要 snapd、libodbc2、libltdl7 和上述 tar 验证环境。脚本通过
+`snap pack` 生成 strict 包，运行时使用 core26、gnome-core26 和 mesa-2604。
+
+```bash
+packaging/linux/build-tar.sh
+packaging/linux/build-snap.sh local "dist/sqarvo-$(cat VERSION)-linux-x86_64.tar.gz"
+```
+
+local 仅供隔离测试。正式输入须从本仓库对应的正式 Release 获取 tar 和清单，
+在对应标签提交上运行 `packaging/linux/build-snap.sh release <tar.gz>`。
+此模式额外使用支持 attestation 的 GitHub CLI 核验正式 Release 资产摘要、构建工作流、标签和提交。
+不要投递本地候选或缺少 Snap 凭据隔离的旧包。
+
+桌面命令为 `sqarvo`，外部 MCP 客户端的 stdio 命令为 `/snap/bin/sqarvo.mcp`。
+Snap 和原生版可以同时运行。再次打开 SQLite 文件时，所选版本会复用自己的窗口。
+Snap 配置与原生安装分开，密码不会迁移。仅在信任应用访问桌面密钥环时手动执行
+
+```bash
+sudo snap connect sqarvo:password-manager-service
+```
+
+随后完全退出并重启桌面程序和 MCP 进程，确保密钥环已解锁。
+未授权时不能保存密码、使用 MCP HTTP 认证或受控 DDL。SQLite 文件建议放在
+主目录的非隐藏可写目录，WAL 需要在同目录创建辅助文件。
+未捆绑 Microsoft ODBC Driver 18，此包不提供 SQL Server 支持。

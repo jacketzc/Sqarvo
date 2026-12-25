@@ -718,41 +718,6 @@ pub fn filter_invalid(message: impl Into<String>) -> Error {
     Error::invalid_argument(ErrorCode::METADATA_FILTER_INVALID, message)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn qualified_name_skips_missing_levels() {
-        let name = QualifiedName::new(Some("shop".into()), None, "orders");
-        assert_eq!(name.to_string(), "shop.orders");
-        let name = QualifiedName::new(Some("shop".into()), Some("public".into()), "orders");
-        assert_eq!(name.to_string(), "shop.public.orders");
-    }
-
-    #[test]
-    fn object_kind_preserves_unknown_kinds() {
-        assert_eq!(ObjectKind::Other("package".to_owned()).as_str(), "package");
-        assert_eq!(ObjectKind::MaterializedView.as_str(), "materialized_view");
-    }
-
-    #[test]
-    fn page_size_is_bounded() {
-        assert_eq!(
-            PageRequest::default().effective_page_size(),
-            DEFAULT_PAGE_SIZE
-        );
-        assert_eq!(
-            PageRequest {
-                page_size: u32::MAX,
-                page_token: None
-            }
-            .effective_page_size(),
-            MAX_PAGE_SIZE
-        );
-    }
-}
-
 /// Database-native index metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexDetail {
@@ -903,3 +868,38 @@ impl SchemaObjectPage {
 
 /// Identity and cancellation state of a read-only metadata operation.
 pub type MetadataRead = crate::driver::QueryCancellation;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualified_name_skips_missing_levels() {
+        let name = QualifiedName::new(Some("shop".into()), None, "orders");
+        assert_eq!(name.to_string(), "shop.orders");
+        let name = QualifiedName::new(Some("shop".into()), Some("public".into()), "orders");
+        assert_eq!(name.to_string(), "shop.public.orders");
+    }
+
+    #[test]
+    fn object_kind_preserves_unknown_kinds() {
+        assert_eq!(ObjectKind::Other("package".to_owned()).as_str(), "package");
+        assert_eq!(ObjectKind::MaterializedView.as_str(), "materialized_view");
+    }
+
+    #[test]
+    fn page_size_is_bounded() {
+        assert_eq!(
+            PageRequest::default().effective_page_size(),
+            DEFAULT_PAGE_SIZE
+        );
+        assert_eq!(
+            PageRequest {
+                page_size: u32::MAX,
+                page_token: None
+            }
+            .effective_page_size(),
+            MAX_PAGE_SIZE
+        );
+    }
+}

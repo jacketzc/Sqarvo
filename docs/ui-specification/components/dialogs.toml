@@ -78,13 +78,13 @@ source = "src/browse.rs::saved_click_action、src/ui.rs::prompt_for_saved_creden
 [[component.interaction]]
 trigger = "load"
 precondition = "对象树拖放或文件管理器打开单个本地 SQLite 文件"
-result = "已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。"
-source = "src/ui/sqlite_file_open.rs"
+result = "从文件管理器打开时，Linux 原生版与 Snap 各自复用本版实例，连接对话框只在所选版本中预填。已有磁盘档案时可定位连接；SQLite 确认为内存库的 URI 档案不参与磁盘查重。驱动读取实际 schema 后才可预填。对格式损坏、多文件或无法核对已有档案身份分别提示，用户显式保存才建档。"
+source = "src/main.rs::desktop_application_id、src/ui/sqlite_file_open.rs"
 
 [component.sync.linux]
 state = "done"
-spec_hash = "8b7c43affe6d"
-evidence = "隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。"
+spec_hash = "3b35ab8dccd0"
+evidence = "隔离 X11 test_01_startup.py 核对新建、取消、保存并连接。test_06_mcp_access.py::test_edit_profile_preserves_id_and_increments_revision 核对 SQLite 编辑保留 UUID。test_02_connection.py::test_saved_connection_without_form_reports_driver 核对启动页的具体驱动错误。d01_mariadb_connection_probe.py 核对真实 MariaDB 档案的凭据复用、目标变化、认证失败及保存。test_48_sqlite_file_open.py 核对冷启动、显式保存、重复定位和无效文件提示。application_id_tests 核对原生版与 Snap 的单实例标识及 QA 覆盖。"
 
 [[component]]
 id = "dialogs.connection.header"
