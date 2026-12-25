@@ -284,6 +284,67 @@ internal static class TreeChecks
     private sealed record SessionTree(WorkspaceConnection Owner, BrowserView View, TreeView Tree,
         TreeViewItem Catalog, TreeViewItem Tables);
 
+    private sealed class DetachedSource : PresentationSource
+    {
+        public override Visual RootVisual { get; set; } = null!;
+        public override bool IsDisposed => false;
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+    }
+
+    // object_tree.search.box, objects_page.filter, objects_page.toolbar.refresh.
+    // Route keys from the two editors through the real window. A detached source
+    // cannot set Keyboard.Modifiers, so pass the chords to the same target resolver.
+    private static void SearchComposition(MainWindow shell, TextBox search, BrowserView browser, SearchReplies replies)
+    {
+        var filter = (TextBox)browser.Objects.FindName("Filter");
+        int calls = replies.Calls;
+        foreach (var box in new[] { search, filter })
+        {
+            FocusManager.SetFocusedElement(shell, box);
+            box.ApplyTemplate();
+            box.Text = "t_first";
+            var ime = new TextComposition(InputManager.Current, box, "", TextCompositionAutoComplete.Off);
+            void Compose(RoutedEvent phase) => box.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, ime)
+                { RoutedEvent = phase });
+            void Route(Key key, bool composing)
+            {
+                bool routed = false;
+                void Observe(object sender, KeyEventArgs e)
+                {
+                    if (e.OriginalSource != box || e.Key != key) return;
+                    routed = true;
+                    if (key != Key.F) return;
+                    Check(shell.SearchTarget(e, ModifierKeys.Control) == (composing ? null : search) &&
+                        shell.SearchTarget(e, ModifierKeys.Control | ModifierKeys.Shift) == (composing ? null : filter),
+                        "window search shortcuts respect the composing editor");
+                }
+                var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                shell.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(Observe), true);
+                try { box.RaiseEvent(input); }
+                finally { shell.PreviewKeyDown -= Observe; }
+                Check(routed && !input.Handled && box.Text == "t_first" && replies.Calls == calls,
+                    $"{AutomationProperties.GetAutomationId(box)} routes {key} without changing scope");
+            }
+            Route(Key.F, false);
+            Compose(TextCompositionManager.PreviewTextInputStartEvent);
+            Compose(TextCompositionManager.PreviewTextInputUpdateEvent);
+            Route(Key.F, true);
+            Route(Key.F5, true);
+            Route(Key.Escape, true);
+            var clear = (Button)box.Template.FindName("Clear", box);
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(box.Text == "t_first" && FocusManager.GetFocusedElement(shell) == box,
+                "invocation during composition keeps the editor and committed text");
+            Compose(TextCompositionManager.PreviewTextInputEvent);
+            Route(Key.F, false);
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(box.Text == "" && replies.Calls == calls && FocusManager.GetFocusedElement(shell) == box,
+                "clear resumes after composition without reading metadata");
+        }
+        Console.WriteLine("PASS main window search IME, routed F/F5/Escape, synthetic Ctrl+F and Ctrl+Shift+F targets");
+    }
+
     // object_tree.search.box, object_tree.search.status, object_tree.tree, object_tree.tree.row.group
     private static async Task LocalSearch(MainWindow shell, TreeView list, TreeViewItem a, TreeViewItem b,
         TreeViewItem offline, TextBox box)
@@ -332,6 +393,7 @@ internal static class TreeChecks
         ((TreeViewItem)left.Tables.Items[0]).IsSelected = true;
         left.Catalog.IsExpanded = false;
         var right = await Load(b, "second");
+        SearchComposition(shell, box, right.View, replies);
         var leaf = (TreeViewItem)right.Tables.Items[0];
         leaf.IsSelected = true;
         right.Tables.IsExpanded = false;

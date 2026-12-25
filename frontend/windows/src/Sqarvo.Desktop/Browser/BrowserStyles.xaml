@@ -20,6 +20,15 @@
             </DataTrigger>
         </Style.Triggers>
     </Style>
+    <!-- WindowText can be both the normal border and the focus foreground.
+         Replace the hairline with one inset stroke without resizing the content. -->
+    <Style x:Key="SearchFocusRing" TargetType="Rectangle">
+        <Setter Property="Visibility" Value="Hidden"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="RadiusX" Value="{DynamicResource radius_sm}"/>
+        <Setter Property="RadiusY" Value="{DynamicResource radius_sm}"/>
+        <Setter Property="StrokeThickness" Value="{DynamicResource frame_border_width}"/>
+    </Style>
     <Style x:Key="BrowserSearchButton" TargetType="Button">
         <Setter Property="MinWidth" Value="0"/>
         <Setter Property="MinHeight" Value="0"/>
@@ -28,36 +37,57 @@
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
-        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
+        <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource BrowserFocus}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
+                    <Border x:Name="Frame" Tag="{DynamicResource display.alwaysShowFocus}"
+                            CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
                             BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Grid>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Rectangle x:Name="Ring" Style="{StaticResource SearchFocusRing}"
+                                       Stroke="{TemplateBinding Foreground}"/>
+                        </Grid>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                                <Condition Binding="{Binding Tag, ElementName=Frame}" Value="True"/>
+                                <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="True"/>
+                            </MultiDataTrigger.Conditions>
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="Transparent"/>
+                            <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
+                        </MultiDataTrigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
         <Style.Triggers>
-            <Trigger Property="IsMouseOver" Value="True">
+            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource display.background}"/>
+            </DataTrigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsEnabled" Value="True"/>
+                    <Condition Property="IsMouseOver" Value="True"/>
+                </MultiTrigger.Conditions>
                 <Setter Property="Background" Value="{DynamicResource workspace.hover}"/>
-            </Trigger>
-            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource navigation.onHover}"/>
+            </MultiTrigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsEnabled" Value="True"/>
+                    <Condition Property="IsPressed" Value="True"/>
+                </MultiTrigger.Conditions>
                 <Setter Property="Background" Value="{DynamicResource workspace.pressed}"/>
                 <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
-            </Trigger>
+            </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
             </Trigger>
-            <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
-                    <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True"/>
-                </MultiDataTrigger.Conditions>
-                <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource Self}}"/>
-            </MultiDataTrigger>
         </Style.Triggers>
     </Style>
     <Style x:Key="BrowserRefresh" TargetType="Button" BasedOn="{StaticResource BrowserSearchButton}">
@@ -85,7 +115,8 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
-                    <Border BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
+                    <Border x:Name="Frame" Tag="{DynamicResource display.highContrast}"
+                            BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
                             CornerRadius="{DynamicResource radius_sm_corners}"
                             Background="{TemplateBinding Background}">
                         <Grid>
@@ -112,6 +143,8 @@
                                        Foreground="{DynamicResource workspace.secondary}"/>
                             <ScrollViewer x:Name="PART_ContentHost" Grid.Column="1" Focusable="False"
                                           HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                            <Rectangle x:Name="Ring" Grid.ColumnSpan="3" Style="{StaticResource SearchFocusRing}"
+                                       Stroke="{TemplateBinding Foreground}"/>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -119,9 +152,17 @@
                             <Setter TargetName="Hint" Property="Visibility" Value="Visible"/>
                             <Setter TargetName="Clear" Property="Visibility" Value="Collapsed"/>
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter Property="BorderBrush" Value="{DynamicResource display.foreground}"/>
-                        </Trigger>
+                        <DataTrigger Binding="{Binding Tag, ElementName=Frame}" Value="True">
+                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource display.background}"/>
+                        </DataTrigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsEnabled" Value="True"/>
+                                <Condition Property="IsKeyboardFocused" Value="True"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="Transparent"/>
+                            <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
+                        </MultiTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
                             <Setter TargetName="SearchIcon" Property="TextElement.Foreground" Value="{DynamicResource display.disabled}"/>

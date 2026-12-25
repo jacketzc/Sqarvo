@@ -80,12 +80,14 @@ internal sealed class NavigationSearch
         }));
         box.PreviewKeyDown += (_, e) =>
         {
-            if (!composing && e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None) Clear(e);
+            if (e.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None) Clear(e);
         };
 
         void Clear(RoutedEventArgs e)
         {
-            if (!box.IsEnabled) return;
+            // An automation invocation can arrive without first moving focus
+            // off the editor. Leave the pending composition to the IME.
+            if (!box.IsEnabled || composing) return;
             e.Handled = true;
             // Move focus before clearing the text hides the button.
             if (!box.Focus()) FocusManager.SetFocusedElement(FocusManager.GetFocusScope(box), box);

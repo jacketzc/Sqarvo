@@ -111,7 +111,7 @@ internal static class BrowserControls
                 Keyboard.PrimaryDevice, composition) { RoutedEvent = phase });
             Compose(TextCompositionManager.PreviewTextInputStartEvent);
             Compose(TextCompositionManager.PreviewTextInputUpdateEvent);
-            foreach (var key in new[] { Key.Escape, Key.Down, Key.F5 })
+            foreach (var key in new[] { Key.Escape, Key.F5 })
             {
                 var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key)
                     { RoutedEvent = Keyboard.PreviewKeyDownEvent };
@@ -119,12 +119,40 @@ internal static class BrowserControls
                 Check(!input.Handled && box.Text == "中文" && Calls() == before,
                     $"{AutomationProperties.GetAutomationId(box)} leaves {key} to IME");
             }
+            var clear = (Button)box.Template.FindName("Clear", box);
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(box.Text == "中文" && Calls() == before, "clear invocation cannot interrupt composition");
             Compose(TextCompositionManager.PreviewTextInputEvent);
             Clear(box, escape: true);
             Check(hint.Visibility == Visibility.Visible, "clear restores hint");
         }
         search.Text = "Tables";
         filter.Text = "v_first";
+        // An empty result would bypass Down even without the IME guard. Give the
+        // filter synthetic focus-within and exercise the same key after commit.
+        SetFocusWithin(filter, true);
+        try
+        {
+            bool Down()
+            {
+                var key = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Down)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                filter.RaiseEvent(key);
+                return key.Handled;
+            }
+            Check(filter.IsKeyboardFocusWithin && rows.Items.Count == 1 && rows.SelectedIndex == -1,
+                "Down has a matching row and a focused filter");
+            var ime = new TextComposition(InputManager.Current, filter, "", TextCompositionAutoComplete.Off);
+            filter.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, ime)
+                { RoutedEvent = TextCompositionManager.PreviewTextInputStartEvent });
+            Check(!Down() && rows.SelectedIndex == -1, "IME keeps Down while the match remains unselected");
+            filter.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, ime)
+                { RoutedEvent = TextCompositionManager.PreviewTextInputEvent });
+            Check(Down() && rows.SelectedIndex == 0 && rows.CurrentCell.Column == rows.Columns[1],
+                "Down navigates to the matching name after composition");
+        }
+        finally { SetFocusWithin(filter, false); }
+        Console.WriteLine("PASS search composition protects clear and Down, then restores navigation to a matching row");
         foreach (var tier in new[] { "comfortable", "large", "compact" })
         {
             Check(display.TrySetTier(tier), "synthetic work area accepts density");
@@ -451,11 +479,7 @@ internal static class BrowserControls
             // A detached panel has no HWND. Propagate WPF's focus-within state only along
             // this synthetic route, without changing the keyboard device or desktop focus.
             var cell = (DataGridCell)Cell(index, 1).Parent;
-            var within = typeof(UIElement).GetField("FocusWithinProperty", BindingFlags.Static |
-                BindingFlags.NonPublic)!.GetValue(null)!;
-            var change = within.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
-                .Single(m => m.Name == "OnOriginValueChanged" && m.GetParameters().Length == 3);
-            change.Invoke(within, [null, cell, null]);
+            SetFocusWithin(cell, true);
             try
             {
                 Check(!keyboardInput(Row(index)), "right click enters the row in mouse mode");
@@ -478,7 +502,7 @@ internal static class BrowserControls
                     "Enter handled in the focused row");
                 Check(keyboardInput(Row(index)), "handled Enter restores keyboard input on the same row");
             }
-            finally { change.Invoke(within, [cell, null, null]); }
+            finally { SetFocusWithin(cell, false); }
         }
 
         RightClick(0, 0);
@@ -860,6 +884,15 @@ internal static class BrowserControls
         fixture.ChildGate = null;
         Check(levels.Count == 0 && calls() == atDisposal, "dispose stops queued child reads");
         Console.WriteLine("PASS " + driver + " filtered refresh, cached branches, zero reads on clear and disposal");
+    }
+
+    private static void SetFocusWithin(UIElement origin, bool focused)
+    {
+        var within = typeof(UIElement).GetField("FocusWithinProperty", BindingFlags.Static |
+            BindingFlags.NonPublic)!.GetValue(null)!;
+        var change = within.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(m => m.Name == "OnOriginValueChanged" && m.GetParameters().Length == 3);
+        change.Invoke(within, [focused ? null : origin, focused ? origin : null, null]);
     }
 
     // KeyEventArgs requires a source. Keep the routed event and logical focus in the detached tree.

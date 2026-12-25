@@ -47,26 +47,28 @@ public partial class MainWindow
 
     private void SearchKeys(object sender, KeyEventArgs e)
     {
-        if (closing || search.Composing || e.Key != Key.F || !search.Box.IsEnabled ||
-            objects.Content is ObjectsPanel { FilterComposing: true } ||
-            Keyboard.Modifiers is not (ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
-            return;
-        // Let native editor find commands own Ctrl+F in SQL and read-only editors.
-        for (var source = e.OriginalSource as DependencyObject; source is System.Windows.Media.Visual;
-            source = System.Windows.Media.VisualTreeHelper.GetParent(source))
-            if (source is ICSharpCode.AvalonEdit.TextEditor) return;
-        TextBox box = search.Box;
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
-        {
-            if (tabs.SelectedItem != objects || objects.Content is not ObjectsPanel panel) return;
-            box = panel.Filter;
-        }
-        else if (Panes.Navigation.Visibility != Visibility.Visible) Panes.Toggle(Side.Navigation);
+        if (SearchTarget(e, Keyboard.Modifiers) is not { } box) return;
+        if (box == search.Box && Panes.Navigation.Visibility != Visibility.Visible) Panes.Toggle(Side.Navigation);
         if (box.Focus())
         {
             box.SelectAll();
             e.Handled = true;
         }
+    }
+
+    // Resolve the chord before showing a pane or moving focus away from an IME.
+    internal TextBox? SearchTarget(KeyEventArgs e, ModifierKeys modifiers)
+    {
+        if (closing || search.Composing || e.Key != Key.F || !search.Box.IsEnabled ||
+            objects.Content is ObjectsPanel { FilterComposing: true } ||
+            modifiers is not (ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)))
+            return null;
+        // Let native editor find commands own Ctrl+F in SQL and read-only editors.
+        for (var source = e.OriginalSource as DependencyObject; source is System.Windows.Media.Visual;
+            source = System.Windows.Media.VisualTreeHelper.GetParent(source))
+            if (source is ICSharpCode.AvalonEdit.TextEditor) return null;
+        if (!modifiers.HasFlag(ModifierKeys.Shift)) return search.Box;
+        return tabs.SelectedItem == objects && objects.Content is ObjectsPanel panel ? panel.Filter : null;
     }
 
     // Keep the real browser trees and their identity-bound commands. While filtering,
