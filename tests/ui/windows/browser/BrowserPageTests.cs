@@ -362,7 +362,8 @@ internal static class BrowserControls
         Console.WriteLine("PASS tree leaf, catalog and group to selected grid row, paging, filter and multi-selection");
     }
 
-    // objects_page.table, objects_page.table.row, objects_page.table.row.menu, objects_page.filter.
+    // objects_page.table, objects_page.table.row, objects_page.table.row.menu, objects_page.filter,
+    // objects_page.table.row.number, objects_page.table.row.name, objects_page.table.row.kind.
     // Triggers support opening DDL even while table and view data pages are unavailable.
     private static async Task ObjectRows(DisplayService display, CancellationToken ct)
     {
@@ -418,6 +419,10 @@ internal static class BrowserControls
                 cell.RaiseEvent(arrow);
                 Check(!arrow.Handled, "preview leaves arrow navigation to the grid");
                 Check(keyboardInput(Row(index)), "arrow enables keyboard input on the focused row");
+                var next = (DataGridCell)Cell(index, 2).Parent;
+                next.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, Environment.TickCount, cell, next)
+                    { RoutedEvent = Keyboard.PreviewGotKeyboardFocusEvent });
+                Check(keyboardInput(Row(index)), "cell focus transfer preserves the initiating keyboard input");
                 RightClick(index, 1);
                 Check(!keyboardInput(Row(index)) && Row(index).IsKeyboardFocusWithin,
                     "mouse input resets keyboard mode without moving row focus");
@@ -449,7 +454,20 @@ internal static class BrowserControls
         {
             grid.CurrentCell = new(grid.Items[2], column);
             var cell = (DataGridCell)Cell(2, column.DisplayIndex).Parent;
+            Check(cell.Focusable && cell.IsTabStop, "each column remains a native keyboard target");
             FocusManager.SetFocusedElement(panel, cell);
+            var tab = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.Tab)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            cell.RaiseEvent(tab);
+            Check(!tab.Handled && keyboardInput(Row(2)), "Tab keeps native navigation in keyboard mode");
+            var click = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent };
+            Cell(2, column.DisplayIndex).RaiseEvent(click);
+            Check(!click.Handled && !keyboardInput(Row(2)), "left click restores pointer mode in every column");
+            var modifier = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, Key.LeftCtrl)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            cell.RaiseEvent(modifier);
+            Check(!modifier.Handled && !keyboardInput(Row(2)), "modifier alone does not navigate a mouse selection");
             Check(FocusManager.GetFocusedElement(panel) == cell && Row(2).IsSelected &&
                 grid.SelectedCells.Count == grid.Columns.Count, "column focus keeps full row selection");
         }

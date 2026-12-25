@@ -5,7 +5,7 @@
     Language="{DynamicResource display.language}"
     FontFamily="{DynamicResource display.fontFamily}" FontSize="{DynamicResource font_ui}"
     FontWeight="{DynamicResource font_weight_ui_weight}"
-    Foreground="{DynamicResource display.foreground}" Background="{DynamicResource display.background}"
+    Foreground="{DynamicResource workspace.body}" Background="{DynamicResource display.background}"
     AutomationProperties.AutomationId="objects_page" AutomationProperties.Name="Objects">
     <UserControl.Resources>
         <ResourceDictionary Source="BrowserStyles.xaml"/>
@@ -24,7 +24,7 @@
             <UniformGrid Rows="1" Margin="{DynamicResource gap_sm_end}" VerticalAlignment="Center">
                 <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
-                           Foreground="{DynamicResource display.secondary}"
+                           Foreground="{DynamicResource workspace.secondary}"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
@@ -37,7 +37,7 @@
                     </TextBlock.Style>
                 </TextBlock>
                 <TextBlock x:Name="TargetHint" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                           Foreground="{DynamicResource display.secondary}" Visibility="Collapsed"/>
+                           Foreground="{DynamicResource workspace.secondary}" Visibility="Collapsed"/>
             </UniformGrid>
             <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
                      Margin="{DynamicResource gap_xs_end}" AutomationProperties.AutomationId="objects_page.filter"
@@ -57,13 +57,14 @@
                     AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
             <TextBlock x:Name="Status" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource display.secondary}"
+                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource workspace.secondary}"
                        AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
         <Grid>
             <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
-                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource display.border}"
-                      BorderThickness="0" Foreground="{DynamicResource display.foreground}"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource workspace.separator}"
+                      BorderThickness="0" Foreground="{DynamicResource workspace.body}"
+                      SnapsToDevicePixels="True" UseLayoutRounding="True"
                       Background="{DynamicResource display.background}" Padding="0"
                       FontFamily="{DynamicResource display.fontFamily}" FontWeight="{DynamicResource font_weight_ui_weight}"
                       ColumnHeaderStyle="{StaticResource ObjectsColumnHeader}"
@@ -75,13 +76,16 @@
                       AutomationProperties.AutomationId="objects_page.table" AutomationProperties.Name="Objects">
                 <DataGrid.CellStyle>
                     <Style TargetType="DataGridCell">
+                        <!-- The row owns selection and keyboard focus. Exclude the theme's
+                             active/inactive selection and current-cell border triggers. -->
+                        <Setter Property="OverridesDefaultStyle" Value="True"/>
                         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                         <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="DataGridCell">
                                     <!-- Keep the whole cell hittable, including empty space. -->
-                                    <Border Background="Transparent" BorderThickness="{TemplateBinding BorderThickness}">
+                                    <Border Background="Transparent">
                                         <ContentPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
                                     </Border>
                                 </ControlTemplate>
@@ -95,11 +99,11 @@
                         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                         <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
                         <Setter Property="Background" Value="{DynamicResource display.background}"/>
-                        <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="DataGridRow">
-                                    <Grid Background="{TemplateBinding Background}">
+                                    <Grid Background="{TemplateBinding Background}" SnapsToDevicePixels="True">
                                         <DataGridCellsPresenter ItemsPanel="{TemplateBinding ItemsPanel}"
                                                                 SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
                                         <Rectangle x:Name="FocusRing" Visibility="Hidden" IsHitTestVisible="False"
@@ -128,7 +132,7 @@
                         <Setter Property="ToolTip" Value="{Binding Hint}" />
                         <Style.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource display.hover}"/>
+                                <Setter Property="Background" Value="{DynamicResource workspace.hover}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter Property="Background" Value="{DynamicResource objects.selected}"/>
@@ -171,7 +175,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Foreground="{DynamicResource display.secondary}"
+                       Foreground="{DynamicResource workspace.secondary}"
                        TextWrapping="Wrap" IsHitTestVisible="False" AutomationProperties.AutomationId="objects_page.empty"
                        Text="{DynamicResource objects_page.empty_body}" />
         </Grid>

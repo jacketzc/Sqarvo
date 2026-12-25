@@ -61,11 +61,13 @@
         <Setter Property="Padding" Value="{DynamicResource objects.cellInset}"/>
         <Setter Property="HorizontalContentAlignment" Value="Left"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
-        <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
-        <Setter Property="FontWeight" Value="{DynamicResource font_weight_cell_weight}"/>
-        <Setter Property="Background" Value="{DynamicResource display.surface}"/>
-        <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource display.border}"/>
+        <Setter Property="FontSize" Value="{DynamicResource table_grid_font}"/>
+        <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
+        <Setter Property="Background" Value="{DynamicResource workspace.header}"/>
+        <Setter Property="Foreground" Value="{DynamicResource workspace.title}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource workspace.separator}"/>
+        <Setter Property="BorderThickness" Value="{DynamicResource objects.headerEdges}"/>
+        <Setter Property="SeparatorVisibility" Value="Collapsed"/>
     </Style>
     <Style x:Key="ObjectsNumberHeader" TargetType="DataGridColumnHeader" BasedOn="{StaticResource ObjectsColumnHeader}">
         <Setter Property="MinWidth" Value="{DynamicResource table_grid_row_number_width}"/>
@@ -74,7 +76,7 @@
     <Style x:Key="ObjectsMetadata" TargetType="TextBlock">
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Margin" Value="{DynamicResource objects.cellInset}"/>
-        <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
+        <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
         <Style.Triggers>
             <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridRow}}" Value="True">
                 <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridRow}}"/>
