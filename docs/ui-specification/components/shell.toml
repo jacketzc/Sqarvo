@@ -363,7 +363,7 @@ evidence = "§1.4 帮助 → 关于 Squarvo；show_about 的「已打开只前�
 
 [[component]]
 id = "shell.toolbar"
-platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。分类按钮复用 shell.kind_*。键盘导航保留系统焦点提示，鼠标不另绘焦点框。新建查询与分类之间保留一条居中分隔线。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
+platform_notes.windows = "WPF 在一个容器内承载透明的原生 ToolBar 和右侧布局切换。分类按钮复用 shell.kind_*。键盘导航使用单层焦点提示，切回鼠标不另绘焦点框，系统强制提示优先。新建查询与分类之间保留一条居中分隔线。低频分类可溢出。分类跟随当前 Objects 范围，切换时保留树选择，不借用其他连接的草稿会话。"
 parent = "shell"
 display_name = "主工具条"
 kind = "container"

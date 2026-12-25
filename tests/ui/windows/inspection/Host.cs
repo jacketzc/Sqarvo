@@ -638,14 +638,14 @@ internal sealed class Host : CallInvoker
         return input.Handled;
     }
 
-    private static void PointerPreview(ButtonBase button)
+    private static void PointerPreview(Control button)
     {
         foreach (var action in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
         {
             var input = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
                 { RoutedEvent = action };
             button.RaiseEvent(input);
-            Require(!input.Handled, "inspector leaves pointer activation to the native button");
+            Require(!input.Handled, "workspace leaves pointer activation to the native control");
         }
     }
 
@@ -672,7 +672,7 @@ internal sealed class Host : CallInvoker
 
     // inspector.pane_switch, inspector.object.info.columns, inspector.object.info.columns.row.
     // Exercise the local input mode without changing the desktop's keyboard focus.
-    private static void CheckInputMode(ButtonBase button)
+    internal static void CheckInputMode(Control button)
     {
         void FocusEvent(bool enter) => button.RaiseEvent(new KeyboardFocusChangedEventArgs(
             Keyboard.PrimaryDevice, Environment.TickCount, enter ? null : button, enter ? button : null)

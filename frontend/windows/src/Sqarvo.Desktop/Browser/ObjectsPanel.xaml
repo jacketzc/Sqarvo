@@ -24,7 +24,7 @@
             <UniformGrid Rows="1" Margin="{DynamicResource gap_sm_end}" VerticalAlignment="Center">
                 <TextBlock x:Name="Scope" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            AutomationProperties.AutomationId="objects_page.scope" AutomationProperties.LiveSetting="Polite"
-                           Foreground="{DynamicResource workspace.secondary}"
+                           Foreground="{DynamicResource workspace.canvasSecondary}"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
@@ -37,7 +37,7 @@
                     </TextBlock.Style>
                 </TextBlock>
                 <TextBlock x:Name="TargetHint" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                           Foreground="{DynamicResource workspace.secondary}" Visibility="Collapsed"/>
+                           Foreground="{DynamicResource workspace.canvasSecondary}" Visibility="Collapsed"/>
             </UniformGrid>
             <TextBox x:Name="Filter" Grid.Column="1" Style="{StaticResource BrowserSearch}"
                      AutomationProperties.AutomationId="objects_page.filter"
@@ -56,7 +56,7 @@
                     AutomationProperties.AutomationId="objects_page.retry" Content="{DynamicResource objects_page.btn_retry}"/>
             <TextBlock x:Name="Status" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                        ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
-                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource workspace.secondary}"
+                       FontSize="{DynamicResource font_status}" Foreground="{DynamicResource workspace.canvasSecondary}"
                        AutomationProperties.AutomationId="objects_page.status" AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
         <Grid>
@@ -179,7 +179,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Foreground="{DynamicResource workspace.secondary}"
+                       Foreground="{DynamicResource workspace.canvasSecondary}"
                        TextWrapping="Wrap" IsHitTestVisible="False" AutomationProperties.AutomationId="objects_page.empty"
                        Text="{DynamicResource objects_page.empty_body}" />
         </Grid>

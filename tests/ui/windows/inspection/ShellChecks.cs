@@ -129,6 +129,8 @@ internal static class ShellChecks
         var navigation = (FrameworkElement)panes.FindName("Navigation");
         var inspector = (FrameworkElement)panes.FindName("Inspector");
         CheckSplitters(panes, display);
+        // shell.toolbar, tabs.strip, shell.toolbar.layout — do not move actual desktop focus.
+        Host.CheckInputMode(Switch("Navigation"));
         // shell.layout, shell.toolbar.layout — the panel allocation and saved choice can differ.
         ToggleButton Switch(string name) => (ToggleButton)layouts.FindName(name);
         void CheckLayout(bool focused, string? folded = null)
@@ -364,6 +366,8 @@ internal static class ShellChecks
         tabs.Measure((Size)window.FindResource("layout_reference_window"));
         tabs.Arrange(new Rect(tabs.DesiredSize));
         tabs.UpdateLayout();
+        Host.CheckInputMode(create);
+        Host.CheckInputMode(draft);
         var header = (FrameworkElement)draft.Header;
         MouseButtonEventArgs LeftButton(RoutedEvent action) =>
             new(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = action };
@@ -504,6 +508,8 @@ internal static class ShellChecks
         QueryHelp(profile.Name, "main");
         Help(Command("shell.toolbar.views"), profile.Name, "main");
         var panel = (FrameworkElement)((TabItem)tabs.Items[0]).Content;
+        // objects_page.toolbar.refresh uses the same local keyboard and pointer handling.
+        Host.CheckInputMode((Button)panel.FindName("Refresh"));
         var filter = (TextBox)panel.FindName("Filter");
         var grid = (DataGrid)panel.FindName("Rows");
         filter.Text = "t_f";

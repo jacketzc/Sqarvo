@@ -51,7 +51,7 @@ evidence = "test_14_inspector_no_cache.py::test_phase4_hidden_inspector_uses_lat
 [[component]]
 id = "inspector.header"
 parent = "inspector"
-platform_notes.windows = "对象图标与原名、类型与命名空间、连接显示名分行展示。名称用 font_inspector_identity，归属用 workspace.secondary。宿主可后赋 ConnectionName，空值省略。更新名称只重建身份区，从面板打开的独立快照保留当时的名称。"
+platform_notes.windows = "对象图标与原名、类型与命名空间、连接显示名分行展示。名称用 font_inspector_identity，归属用 workspace.panelSecondary。宿主可后赋 ConnectionName，空值省略。更新名称只重建身份区，从面板打开的独立快照保留当时的名称。"
 display_name = "信息面板标题与对象身份"
 kind = "container"
 status = "active"

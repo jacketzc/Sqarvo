@@ -179,7 +179,7 @@ evidence = "test_49_saved_queries.py 验证选中查询后可从更多对象操�
 
 [[component]]
 id = "objects_page.filter"
-platform_notes.windows = "原生 TextBox 显示本地化用途提示。action.search 仅作装饰，不接收焦点与点击。检索框与相邻刷新按钮共用 objects_filter_height。点击清空或在检索框、清空按钮上按 Esc，恢复当前范围已加载的行，焦点回到检索框。"
+platform_notes.windows = "原生 TextBox 显示本地化用途提示。组合输入时保留已提交文字，不处理清空、查找或刷新快捷键。action.search 仅作装饰，不接收焦点与点击。检索框与相邻刷新按钮共用 objects_filter_height。点击清空或在检索框、清空按钮上按 Esc，恢复当前范围已加载的行，焦点回到检索框。"
 parent = "objects_page"
 display_name = "Objects 检索框"
 kind = "control"
@@ -524,7 +524,7 @@ evidence = "test_39_object_categories.py 与 s25_mariadb_objects_probe.py 实库
 
 [[component]]
 id = "objects_page.status"
-platform_notes.windows = "底部单行显示已读取的匹配数、已加载数及读取状态，可查看全文。首次尚未取得结果时不报零项。加载更多与重试靠右。"
+platform_notes.windows = "底部单行显示已读取的匹配数、已加载数及读取状态，可查看全文。路径和计数用 workspace.canvasSecondary，失败信息保留独立前景。首次尚未取得结果时不报零项。加载更多与重试靠右。"
 parent = "objects_page"
 display_name = "状态行"
 kind = "control"

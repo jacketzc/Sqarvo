@@ -335,7 +335,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
         root.Children.Add(title);
         Gap("gap_xxs");
         var subtitle = new DockPanel();
-        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "workspace.secondary");
+        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "workspace.panelSecondary");
         var type = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetAutomationId(type, "inspector.header.type");
         type.SetResourceReference(TextBlock.TextProperty, "object_tree.kind_" + kind);
@@ -378,7 +378,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             var connection = Line(connectionName, "connection");
             connection.ToolTip = fullPath;
             AutomationProperties.SetHelpText(connection, fullPath);
-            connection.SetResourceReference(TextBlock.ForegroundProperty, "workspace.secondary");
+            connection.SetResourceReference(TextBlock.ForegroundProperty, "workspace.panelSecondary");
             root.Children.Add(connection);
         }
         Gap("gap_xs");

@@ -13,7 +13,7 @@
         <inspection:KeyVisibility x:Key="KeyVisibility"/>
         <Style x:Key="ReadStatus" TargetType="TextBlock">
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.panelSecondary}"/>
             <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
         </Style>
         <Style x:Key="ReadAction" TargetType="Button">
@@ -56,16 +56,10 @@
             <Setter Property="IsHitTestVisible" Value="False"/>
             <Setter Property="Visibility" Value="Hidden"/>
             <Setter Property="BorderThickness" Value="{DynamicResource inspector.stroke}"/>
-            <Setter Property="Tag" Value="{DynamicResource {x:Static SystemParameters.KeyboardCuesKey}}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
             <Style.Triggers>
-                <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                <DataTrigger Binding="{Binding (display:WorkspaceFocus.ShowCue), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
                     <Setter Property="Visibility" Value="Visible"/>
-                </DataTrigger>
-                <DataTrigger Binding="{Binding (display:WorkspaceFocus.KeyboardInput), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
-                    <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                </DataTrigger>
-                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                    <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
                     <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
@@ -272,7 +266,7 @@
                 ToolTip="{DynamicResource inspector.restore_target}" AutomationProperties.Name="{DynamicResource inspector.restore_target}"
                 AutomationProperties.AutomationId="inspector.header.restore"/>
             <TextBlock Text="{DynamicResource inspector.preview}" VerticalAlignment="Center"
-                       Foreground="{DynamicResource workspace.secondary}"/>
+                       Foreground="{DynamicResource workspace.panelSecondary}"/>
         </DockPanel>
         <ContentControl x:Name="Identity" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"
                         Foreground="{DynamicResource workspace.body}"/>
@@ -310,7 +304,7 @@
                         IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
                         <Grid>
                             <TextBlock x:Name="EmptyFields" TextWrapping="Wrap" Visibility="Collapsed"
-                                Foreground="{DynamicResource workspace.secondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
+                                Foreground="{DynamicResource workspace.panelSecondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
                             <ListBox x:Name="Rows" MaxHeight="{Binding ActualHeight, ElementName=Overview}" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
                                 Padding="0" FontWeight="{DynamicResource font_weight_ui_weight}"
                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"

@@ -237,6 +237,23 @@ public sealed class DisplayService : IDisposable
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    // On opaque workspace surfaces, resolve the secondary ink once in sRGB.
+    // This keeps glyph coverage independent of the brush opacity. Moving fills
+    // (search, hover and selection) keep their own live foreground roles.
+    private static Brush SecondaryOn(Brush ink, Brush background)
+    {
+        if (ink is not SolidColorBrush text ||
+            background is not SolidColorBrush { Opacity: 1, Color.A: 255 } surface)
+            return ink;
+        var alpha = text.Opacity * text.Color.A / byte.MaxValue;
+        byte Blend(byte fg, byte bg) => (byte)Math.Round(bg + (fg - bg) * alpha);
+        var color = Color.FromRgb(Blend(text.Color.R, surface.Color.R),
+            Blend(text.Color.G, surface.Color.G), Blend(text.Color.B, surface.Color.B));
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
     private void ApplyTheme(string theme)
     {
         HighContrast = highContrast();
@@ -271,15 +288,20 @@ public sealed class DisplayService : IDisposable
         Put("display.secondary", Token("TextFillColorSecondaryBrush", SystemColors.WindowTextBrush));
         var scheme = dark ? "dark." : "light.";
         Brush Surface(string role, Brush system) => HighContrast ? system : (Brush)surfaces[scheme + role];
-        Put("display.background", Surface("workspace", SystemColors.WindowBrush));
-        Put("display.surface", Surface("panel", SystemColors.WindowBrush));
+        var canvas = Surface("workspace", SystemColors.WindowBrush);
+        var panel = Surface("panel", SystemColors.WindowBrush);
+        Put("display.background", canvas);
+        Put("display.surface", panel);
 
         // Scope these roles to workspace controls. Menus, editors, dialogs and the
         // navigation selection keep their native and brand resources.
         var body = Surface("body", SystemColors.WindowTextBrush);
         Put("workspace.title", Surface("title", SystemColors.WindowTextBrush));
         Put("workspace.body", body);
-        Put("workspace.secondary", Surface("secondary", SystemColors.WindowTextBrush));
+        var secondary = Surface("secondary", SystemColors.WindowTextBrush);
+        Put("workspace.secondary", secondary);
+        Put("workspace.panelSecondary", HighContrast ? secondary : SecondaryOn(secondary, panel));
+        Put("workspace.canvasSecondary", HighContrast ? secondary : SecondaryOn(secondary, canvas));
         Put("workspace.header", Surface("panel", SystemColors.ControlBrush));
         var separator = Surface("separator", SystemColors.WindowTextBrush);
         Put("workspace.separator", separator);

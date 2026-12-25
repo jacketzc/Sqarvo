@@ -34,12 +34,16 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   `display.foreground`、`display.secondary`、`display.muted`、`display.disabled`、
   `display.border` 使用 Fluent / 系统画刷。`display.background` 和 `display.surface`
   分别映射到 `Surfaces.xaml` 的工作底和面板主题 token。系统高对比度下改用系统底色，
-  `display.highContrast` 为 Boolean。Objects 行级焦点还通过 `display.alwaysShowFocus`
-  跟随系统键盘提示设置和高对比度。普通控件由 WPF 管理原生焦点提示。
+  `display.highContrast` 为 Boolean。`display.alwaysShowFocus` 跟随系统键盘提示设置和高对比度。
+  工作区的定制按钮、标签与树项通过 `WorkspaceFocus.Track` 接入控件本地的键鼠状态，
+  在现有边框或不参与命中的装饰层显示 `WorkspaceFocus.ShowCue`。Objects 以行为单位提示焦点。
+  输入框和其他原生控件独立保留编辑与键盘行为。
   `workspace.gridLine` 只用于 Objects 分隔，普通主题沿用 Linux 网格的弱分隔，
   高对比度使用系统分隔画刷。
 - 工作区标题、正文和说明分别使用 `workspace.title`、`workspace.body`、`workspace.secondary`。
-  说明色在实际底色上合成一次，文本和图标不再叠加透明度。
+  固定背景上的说明使用 `workspace.panelSecondary`（侧栏）与 `workspace.canvasSecondary`
+  （中央工作区），按当前底色合成一次。搜索框等可变背景保留 `workspace.secondary`
+  的原始透明度。系统高对比度直接使用系统文字色。
   活动标签和布局开关分别使用 `workspace.tabSelected`、`workspace.layoutSelected`。
   信息面板分段在 `workspace.segmentTrack` 上叠加 `workspace.segmentSelected`。
   三者选中前景使用 `workspace.onSelected`，高对比度切换为系统高亮色对。

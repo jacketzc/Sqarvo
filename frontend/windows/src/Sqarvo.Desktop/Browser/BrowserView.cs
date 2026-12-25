@@ -332,7 +332,7 @@ public sealed partial class BrowserView : IDisposable
             .Replace("{more_note}", page.HasMore ? Text("objects_page.status_more_note") : "");
         panel.Status.Text = page == null ? "" : $"{summary}  {ObjectsNotice(page)}".Trim();
         panel.Status.SetResourceReference(TextBlock.ForegroundProperty,
-            page?.Error is not (null or "cancelled") ? "display.foreground" : "workspace.secondary");
+            page?.Error is not (null or "cancelled") ? "display.foreground" : "workspace.canvasSecondary");
         panel.Retry.Visibility = page?.Error != null ? Visibility.Visible : Visibility.Collapsed;
         panel.More.Visibility = page is { HasMore: true, Error: null } ? Visibility.Visible : Visibility.Collapsed;
         panel.More.IsEnabled = page?.Loading == false;

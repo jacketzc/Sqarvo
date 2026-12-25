@@ -1,25 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:display="clr-namespace:Sqarvo.Desktop.Display"
                     xmlns:browser="clr-namespace:Sqarvo.Desktop.Browser">
-    <!-- WPF supplies the keyboard adorner. When cues are mandatory the control
-         paints its own border for every input device, including pointer focus. -->
-    <Style x:Key="BrowserFocus" TargetType="Control">
-        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
-        <Setter Property="IsHitTestVisible" Value="False"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Control">
-                    <Border CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
-                            BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-        <Style.Triggers>
-            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                <Setter Property="Visibility" Value="Collapsed"/>
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
     <!-- WindowText can be both the normal border and the focus foreground.
          Replace the hairline with one inset stroke without resizing the content. -->
     <Style x:Key="SearchFocusRing" TargetType="Rectangle">
@@ -38,11 +20,12 @@
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
         <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
-        <Setter Property="FocusVisualStyle" Value="{StaticResource BrowserFocus}"/>
+        <Setter Property="display:WorkspaceFocus.Track" Value="True"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Frame" Tag="{DynamicResource display.alwaysShowFocus}"
+                    <Border x:Name="Frame"
                             CornerRadius="{DynamicResource radius_sm_corners}" BorderThickness="1"
                             BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
                         <Grid>
@@ -52,15 +35,10 @@
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <MultiDataTrigger>
-                            <MultiDataTrigger.Conditions>
-                                <Condition Binding="{Binding Tag, ElementName=Frame}" Value="True"/>
-                                <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="True"/>
-                            </MultiDataTrigger.Conditions>
+                        <Trigger Property="display:WorkspaceFocus.ShowCue" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="Transparent"/>
                             <Setter TargetName="Ring" Property="Visibility" Value="Visible"/>
-                        </MultiDataTrigger>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -207,23 +185,10 @@
         <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
     </Style>
 
-    <!-- WPF requests this adorner for keyboard navigation. Limit it to the header,
-         even when an expanded TreeViewItem also contains its descendants. -->
-    <Style x:Key="NavigationFocus" TargetType="Control" BasedOn="{StaticResource BrowserFocus}">
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="Control">
-                    <Border VerticalAlignment="Top" MinHeight="{DynamicResource navigation_row_height}"
-                            Height="{Binding AdornedElement.Header.ActualHeight, RelativeSource={RelativeSource AncestorType=Adorner}}"
-                            Margin="{DynamicResource gap_xs_horizontal}" CornerRadius="{DynamicResource radius_sm_corners}"
-                            BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
     <Style x:Key="NavigationItem" TargetType="TreeViewItem">
         <Setter Property="MinHeight" Value="0"/>
-        <Setter Property="FocusVisualStyle" Value="{StaticResource NavigationFocus}"/>
+        <Setter Property="display:WorkspaceFocus.Track" Value="True"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="browser:NavigationRow.IsCurrent" Value="{Binding IsSelected, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="FontFamily" Value="{DynamicResource display.fontFamily}"/>
@@ -256,16 +221,11 @@
         <Setter Property="CornerRadius" Value="{DynamicResource radius_sm_corners}"/>
         <Setter Property="Margin" Value="{DynamicResource gap_xs_horizontal}"/>
         <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}"/>
-        <Setter Property="Tag" Value="{DynamicResource display.alwaysShowFocus}"/>
         <Style.Triggers>
-            <!-- This empty background layer never changes header measurements. -->
-            <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True"/>
-                    <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/>
-                </MultiDataTrigger.Conditions>
+            <!-- Confine the cue to the header, excluding expanded descendants. -->
+            <DataTrigger Binding="{Binding (display:WorkspaceFocus.ShowCue), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
                 <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
-            </MultiDataTrigger>
+            </DataTrigger>
         </Style.Triggers>
     </Style>
 
