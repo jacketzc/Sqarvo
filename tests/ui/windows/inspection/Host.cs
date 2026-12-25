@@ -628,19 +628,17 @@ internal sealed class Host : CallInvoker
 
     // inspector.pane_switch.info, inspector.pane_switch.ddl. WPF completes navigation
     // outside the detached tree. Check routing here, without faking a focus transfer.
-    private static bool RouteKey(ButtonBase button, InputKey key)
+    private static bool RouteKey(ButtonBase button, InputKey key, bool release = false)
     {
         var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key);
-        input.RoutedEvent = Keyboard.PreviewKeyDownEvent;
+        input.RoutedEvent = release ? Keyboard.PreviewKeyUpEvent : Keyboard.PreviewKeyDownEvent;
         button.RaiseEvent(input);
-        input.RoutedEvent = Keyboard.KeyDownEvent;
+        input.RoutedEvent = release ? Keyboard.KeyUpEvent : Keyboard.KeyDownEvent;
         button.RaiseEvent(input);
         return input.Handled;
     }
 
-    // No HWND or pointer capture. Route pointer previews and exercise the real toggle
-    // activation separately, including its checked notifications and radio grouping.
-    private static void Activate(ToggleButton button)
+    private static void PointerPreview(ButtonBase button)
     {
         foreach (var action in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
         {
@@ -649,7 +647,58 @@ internal sealed class Host : CallInvoker
             button.RaiseEvent(input);
             Require(!input.Handled, "inspector leaves pointer activation to the native button");
         }
+    }
+
+    // No HWND or pointer capture. Exercise the toggle after the preview pair.
+    private static void Activate(ToggleButton button)
+    {
+        PointerPreview(button);
         typeof(ToggleButton).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(button, null);
+    }
+
+    private static void PressSpace(RadioButton button)
+    {
+        int clicks = 0;
+        void CountClick(object sender, RoutedEventArgs e) => clicks++;
+        button.Click += CountClick;
+        Require(RouteKey(button, InputKey.Space) && WorkspaceFocus.GetKeyboardInput(button), "keyboard press on page");
+        RouteKey(button, InputKey.Space, release: true);
+        button.Click -= CountClick;
+        // Without an HWND there is no native capture to release on Space up.
+        button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+            { RoutedEvent = Mouse.LostMouseCaptureEvent });
+        Require(clicks == 1 && !button.IsPressed && button.IsChecked == true, $"Space activates {button.Name} once");
+    }
+
+    // inspector.pane_switch, inspector.object.info.columns, inspector.object.info.columns.row.
+    // Exercise the local input mode without changing the desktop's keyboard focus.
+    private static void CheckInputMode(ButtonBase button)
+    {
+        void FocusEvent(bool enter) => button.RaiseEvent(new KeyboardFocusChangedEventArgs(
+            Keyboard.PrimaryDevice, Environment.TickCount, enter ? null : button, enter ? button : null)
+            { RoutedEvent = enter ? Keyboard.GotKeyboardFocusEvent : Keyboard.LostKeyboardFocusEvent });
+
+        // Expander and ListBox can handle bubbling arrows. Check the preview here,
+        // and exercise both phases separately on the radio buttons.
+        void Preview(InputKey key)
+        {
+            var input = new KeyEventArgs(Keyboard.PrimaryDevice, new DetachedSource(), Environment.TickCount, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            button.RaiseEvent(input);
+            Require(!input.Handled && WorkspaceFocus.GetKeyboardInput(button), $"keyboard preview on {button.Name}");
+        }
+
+        FocusEvent(true);
+        Preview(InputKey.Right);
+        PointerPreview(button);
+        Require(!WorkspaceFocus.GetKeyboardInput(button), "same button switches to pointer without focus loss");
+        Preview(InputKey.Left);
+        FocusEvent(false);
+        Require(!WorkspaceFocus.GetKeyboardInput(button), "leaving resets the input mode");
+        FocusEvent(true);
+        Require(WorkspaceFocus.GetKeyboardInput(button) == (InputManager.Current.MostRecentInputDevice is KeyboardDevice),
+            "focus entry samples the incoming device");
+        FocusEvent(false);
     }
 
     private static GetPrimaryKeyResponse Key(string table)
@@ -769,6 +818,9 @@ internal sealed class Host : CallInvoker
         }
         view.Resources.Remove("display.highContrast");
         await Layout();
+        foreach (var button in new ButtonBase[] { info, ddl, header, original }) CheckInputMode(button);
+        Require(ddl.IsChecked == false && !Visible(Part<FrameworkElement>("ColumnDetail")),
+            "input mode changes alone do not activate another page or field");
         Require(Requests == beforePress && ReferenceEquals(original, First()) && info.IsChecked == true &&
             fields.IsExpanded, "cancelled presses leave the loaded inspector intact");
         Console.WriteLine("PASS inspector: cancelled segment, group and field presses with synthetic high contrast");
@@ -857,6 +909,9 @@ internal sealed class Host : CallInvoker
             AutomationProperties.GetName(ddl) == display.Text("inspector.toggle_ddl") &&
             !RouteKey(info, InputKey.Tab) && !RouteKey(info, InputKey.Right), "native page navigation and names");
         Activate(info);
+        Require(!WorkspaceFocus.GetKeyboardInput(info), "mouse activates the already checked page");
+        PressSpace(info);
+        Require(Requests == reads, "Space on the current page does not reload metadata");
         var ordersHeader = (ToggleButton)fields.Template.FindName("HeaderSite", fields);
         Activate(ordersHeader);
         Require(!fields.IsExpanded && fields.Tag is "16", "collapse retains field count");
@@ -869,15 +924,18 @@ internal sealed class Host : CallInvoker
             !Visible(FindVisual<ContentControl>(longRow, "inspector.primary_key")!), "orders long non-key field");
         Require(RouteKey(longRow, InputKey.Enter) && !Visible(Part<FrameworkElement>("Pages")) &&
             Descendants<TextBox>(Part<ScrollViewer>("Detail")).Any(box => box.Text == LongColumn), "orders Enter drill-down");
+        CheckInputMode(Part<Button>("Back"));
         Click(Part<Button>("Back"));
         Require(Visible(Part<FrameworkElement>("Pages")) && info.IsChecked == true && Requests == reads,
             "return and same-page activation reuse orders");
-        Activate(ddl);
+        PressSpace(ddl);
         Activate(ddl);
         await Until(() => Part<ContentControl>("Definition").Content != null);
-        Require(ddl.IsChecked == true && info.IsChecked == false && Requests == reads + 1,
+        Require(!WorkspaceFocus.GetKeyboardInput(ddl) && ddl.IsChecked == true && info.IsChecked == false && Requests == reads + 1,
             "one DDL read across repeated activations");
-        Require(!RouteKey(ddl, InputKey.Left), "native navigation from DDL");
+        Require(!RouteKey(ddl, InputKey.Left) && WorkspaceFocus.GetKeyboardInput(ddl) && ddl.IsChecked == true,
+            "keyboard navigation from DDL without another activation");
+        Console.WriteLine("PASS inspector input: keyboard, pointer, focus exit and re-entry, Space and same-page activation");
         Activate(info);
         await Until(() => fields.Tag is "16" && indexes.Tag is "3" && pk.Tag is "1");
         Require(info.IsChecked == true && ddl.IsChecked == false && Requests == reads + 4 &&
