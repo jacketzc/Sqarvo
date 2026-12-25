@@ -69,6 +69,17 @@ const PROP_ATTRIBUTES: &str = "org.freedesktop.Secret.Item.Attributes";
 /// Secret Service 用来表示「没有对象/没有提示」的对象路径。
 const NONE_PATH: &str = "/";
 
+// Snap 与原生包共享桌面密钥环。只在构造时选定属性，查找失败也不跨包回读。
+fn storage_profile(profile: &str, snap_name: Option<&std::ffi::OsStr>) -> Result<String> {
+    validate_profile(profile)?;
+    if snap_name == Some(std::ffi::OsStr::new("sqarvo"))
+        && matches!(profile, "default" | "mcp-http" | "mcp-ddl")
+    {
+        return Ok(format!("snap-{profile}"));
+    }
+    Ok(profile.to_owned())
+}
+
 /// Linux Secret Service 凭据存储。
 ///
 /// 一个实例持有一条 D-Bus 连接与一个 `plain` 会话，可跨线程共享（内部状态为 `Mutex`）。
@@ -101,11 +112,11 @@ impl SecretServiceCredentialStore {
     /// 这样「装了客户端但没起密钥环」在启动阶段就能被发现，而不是等第一次连接数据库时
     /// 才暴露。
     pub fn connect(profile: &str) -> Result<Self> {
-        validate_profile(profile)?;
+        let profile = storage_profile(profile, std::env::var_os("SNAP_NAME").as_deref())?;
         let conn = Connection::session().map_err(|error| classify_zbus_error(&error))?;
         let store = Self {
             conn,
-            profile: profile.to_owned(),
+            profile,
             session: Mutex::new(None),
         };
         store.ensure_service()?;
@@ -658,6 +669,25 @@ mod tests {
         };
         keys.sort_unstable();
         assert_eq!(keys, ["application", "profile", "reference"]);
+    }
+
+    #[test]
+    fn only_sqarvo_snap_scopes_product_profiles() {
+        for profile in ["default", "mcp-http", "mcp-ddl"] {
+            assert_eq!(storage_profile(profile, None).unwrap(), profile);
+            assert_eq!(
+                storage_profile(profile, Some("other".as_ref())).unwrap(),
+                profile
+            );
+            assert_eq!(
+                storage_profile(profile, Some("sqarvo".as_ref())).unwrap(),
+                format!("snap-{profile}")
+            );
+        }
+        assert_eq!(
+            storage_profile("work", Some("sqarvo".as_ref())).unwrap(),
+            "work"
+        );
     }
 
     #[test]

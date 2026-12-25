@@ -326,3 +326,46 @@ fn assert_adr_0012_item_properties(reference: &str) {
     keys.sort_unstable();
     assert_eq!(keys, ["application", "profile", "reference"]);
 }
+
+/// 在同一临时密钥环中分别用原生与 Snap 进程访问相同引用。
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated unlocked Secret Service"]
+fn snap_profile_isolation() {
+    use sqarvo_local_store::SecretServiceCredentialStore;
+    use std::process::Command;
+
+    assert_eq!(
+        std::env::var("SQARVO_SECRET_SERVICE_TEST").as_deref(),
+        Ok("1")
+    );
+    let profiles = ["default", "mcp-http", "mcp-ddl"];
+    if let Ok(reference) = std::env::var("SQARVO_TEST_REFERENCE") {
+        for profile in profiles {
+            let store = SecretServiceCredentialStore::connect(profile).unwrap();
+            assert_store_semantics(&store, &reference);
+        }
+        return;
+    }
+
+    assert!(std::env::var_os("SNAP_NAME").is_none());
+    let reference = format!("sqarvo:conn/{}", Uuid::new_v4());
+    for profile in profiles {
+        let store = SecretServiceCredentialStore::connect(profile).unwrap();
+        store.set(&reference, &Secret::new(profile)).unwrap();
+    }
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "snap_profile_isolation"])
+            .env("SNAP_NAME", "sqarvo")
+            .env("SQARVO_TEST_REFERENCE", &reference)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for profile in profiles {
+        let store = SecretServiceCredentialStore::connect(profile).unwrap();
+        assert_eq!(store.get(&reference).unwrap().expose(), profile);
+        store.delete(&reference).unwrap();
+    }
+}
