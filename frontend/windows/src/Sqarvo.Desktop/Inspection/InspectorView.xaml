@@ -5,14 +5,14 @@
     AutomationProperties.AutomationId="inspector" AutomationProperties.Name="{DynamicResource inspector.title_panel}"
     Language="{DynamicResource display.language}" FontSize="{DynamicResource font_ui}" FontFamily="{DynamicResource display.fontFamily}"
     FontWeight="{DynamicResource font_weight_ui_weight}"
-    Foreground="{DynamicResource display.foreground}" Background="{DynamicResource display.surface}"
+    Foreground="{DynamicResource workspace.body}" Background="{DynamicResource display.surface}"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
     <UserControl.Resources>
         <inspection:ColumnTypeLabel x:Key="ColumnTypeLabel"/>
         <inspection:KeyVisibility x:Key="KeyVisibility"/>
         <Style x:Key="ReadStatus" TargetType="TextBlock">
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
             <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
         </Style>
         <Style x:Key="ReadAction" TargetType="Button">
@@ -34,7 +34,7 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
             <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
@@ -51,7 +51,7 @@
         </Style>
         <Style x:Key="Chevron" TargetType="ContentControl">
             <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
             <Setter Property="Width" Value="{DynamicResource icon_box}"/>
             <Setter Property="Height" Value="{DynamicResource icon_box}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -60,7 +60,7 @@
         <!-- Keep the native button's focus and input handling. The content always receives
              the full row width, including under the Fluent toggle button theme. -->
         <Style x:Key="InspectorRow" TargetType="ButtonBase">
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
             <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
             <Setter Property="Padding" Value="0"/>
@@ -73,10 +73,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource display.hover}"/>
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource workspace.hover}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource display.neutral}"/>
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource workspace.pressed}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -85,7 +85,7 @@
         </Style>
         <!-- Replace only the presentation. The native Expander owns expansion, UIA and keyboard state. -->
         <Style TargetType="Expander">
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
@@ -104,9 +104,9 @@
                                     <ContentControl DockPanel.Dock="Right" x:Name="Arrow" Style="{StaticResource Chevron}"/>
                                     <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding Tag}" VerticalAlignment="Center"
                                         FontWeight="{DynamicResource font_weight_ui_weight}"
-                                        Margin="{DynamicResource gap_sm_end}" Foreground="{DynamicResource display.secondary}"/>
+                                        Margin="{DynamicResource gap_sm_end}" Foreground="{DynamicResource workspace.secondary}"/>
                                     <TextBlock Text="{TemplateBinding Header}" TextTrimming="CharacterEllipsis"
-                                        ToolTip="{TemplateBinding Header}" FontWeight="{DynamicResource font_weight_cell_weight}"
+                                        ToolTip="{TemplateBinding Header}" Foreground="{DynamicResource workspace.title}"
                                         Margin="{DynamicResource gap_sm_end}"
                                         VerticalAlignment="Center" FontSize="{DynamicResource font_title}"/>
                                 </DockPanel>
@@ -114,7 +114,7 @@
                             <DockPanel x:Name="Body" Visibility="Collapsed">
                                 <Border DockPanel.Dock="Top" Height="{DynamicResource gap_xxs}"/>
                                 <Border DockPanel.Dock="Bottom" Height="{DynamicResource gap_sm}"/>
-                                <ContentPresenter TextElement.Foreground="{DynamicResource display.foreground}"/>
+                                <ContentPresenter TextElement.Foreground="{DynamicResource workspace.body}"/>
                             </DockPanel>
                         </DockPanel>
                         <ControlTemplate.Triggers>
@@ -129,7 +129,7 @@
         </Style>
         <Style x:Key="PageButton" TargetType="RadioButton">
             <Setter Property="Tag" Value="{DynamicResource display.highContrast}"/>
-            <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+            <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
             <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
             <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
             <Setter Property="MinHeight" Value="{DynamicResource min_target}"/>
@@ -145,16 +145,26 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource display.hover}"/>
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource workspace.hover}"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource workspace.pressed}"/>
+                            </Trigger>
+                            <!-- Keep the current page identifiable during hover and press. -->
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource brand.pane}"/>
-                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource display.border}"/>
-                                <Setter Property="Foreground" Value="{DynamicResource brand.onPane}"/>
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource workspace.segmentSelected}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource workspace.onSelected}"/>
                             </Trigger>
-                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Track" Property="Background" Value="Transparent"/>
+                                <Setter Property="Foreground" Value="{DynamicResource display.disabled}"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                 <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource display.border}"/>
                             </DataTrigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -181,7 +191,7 @@
             <TextBlock Text="{DynamicResource inspector.title_panel}" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"
                        FontWeight="{DynamicResource font_weight_ui_weight}"
-                       Foreground="{DynamicResource display.foreground}" FontSize="{DynamicResource font_ui}"/>
+                       Foreground="{DynamicResource workspace.title}" FontSize="{DynamicResource font_ui}"/>
         </DockPanel>
         <!-- The body shares one inset. Keep the list in a finite viewport for recycling. -->
         <Border DockPanel.Dock="Left" Width="{DynamicResource gap_xl}"/>
@@ -194,12 +204,12 @@
                 ToolTip="{DynamicResource inspector.restore_target}" AutomationProperties.Name="{DynamicResource inspector.restore_target}"
                 AutomationProperties.AutomationId="inspector.header.restore"/>
             <TextBlock Text="{DynamicResource inspector.preview}" VerticalAlignment="Center"
-                       Foreground="{DynamicResource display.secondary}"/>
+                       Foreground="{DynamicResource workspace.secondary}"/>
         </DockPanel>
         <ContentControl x:Name="Identity" DockPanel.Dock="Top" HorizontalContentAlignment="Stretch" Focusable="False"
-                        Foreground="{DynamicResource display.foreground}"/>
+                        Foreground="{DynamicResource workspace.body}"/>
         <Border DockPanel.Dock="Top" Height="{DynamicResource gap_sm}" Visibility="{Binding Visibility, ElementName=Pages}"/>
-        <Border x:Name="Pages" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource display.neutral}"
+        <Border x:Name="Pages" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource workspace.segmentTrack}"
             Padding="{DynamicResource gap_xxs_all}" CornerRadius="{DynamicResource tab_radius_corners}"
             AutomationProperties.Name="{DynamicResource inspector.pages}" AutomationProperties.AutomationId="inspector.pane_switch">
             <UniformGrid Rows="1">
@@ -211,7 +221,7 @@
         </Border>
         <Border DockPanel.Dock="Top" Height="{DynamicResource gap_sm}"/>
         <TextBlock x:Name="Status" DockPanel.Dock="Top" TextWrapping="Wrap" Visibility="Collapsed"
-            Foreground="{DynamicResource display.secondary}"
+            Foreground="{DynamicResource workspace.secondary}"
             AutomationProperties.AutomationId="inspector.state" AutomationProperties.LiveSetting="Polite"/>
         <Grid>
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
@@ -233,15 +243,17 @@
                         IsExpanded="True" Header="{DynamicResource inspector.section_columns}">
                         <Grid>
                             <TextBlock x:Name="EmptyFields" TextWrapping="Wrap" Visibility="Collapsed"
-                                Foreground="{DynamicResource display.secondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
+                                Foreground="{DynamicResource workspace.secondary}" Text="{DynamicResource inspector.note_empty_columns}"/>
                             <ListBox x:Name="Rows" MaxHeight="{Binding ActualHeight, ElementName=Overview}" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch"
                                 Padding="0" FontWeight="{DynamicResource font_weight_ui_weight}"
                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                                 ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                ScrollViewer.ScrollChanged="AlignFieldHeader"
+                                ScrollViewer.ScrollChanged="AlignGroupHeaders"
                                 AutomationProperties.Name="{Binding Header, ElementName=Fields}">
                                 <ListBox.ItemContainerStyle>
                                     <Style TargetType="ListBoxItem">
+                                        <Setter Property="Margin" Value="0"/>
+                                        <Setter Property="Padding" Value="0"/>
                                         <Setter Property="Template">
                                             <Setter.Value>
                                                 <ControlTemplate TargetType="ListBoxItem">
@@ -270,7 +282,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <DockPanel HorizontalAlignment="Left">
                                                     <ContentControl x:Name="KeyIcon" DockPanel.Dock="Right" Focusable="False"
-                                                        VerticalAlignment="Center" Foreground="{DynamicResource display.secondary}"
+                                                        VerticalAlignment="Center" Foreground="{DynamicResource workspace.secondary}"
                                                         Width="{DynamicResource icon_box}" Height="{DynamicResource icon_box}"
                                                         Content="{DynamicResource inspector.primary_key}"
                                                         ToolTip="{DynamicResource inspector.section_primary_key}"
@@ -291,7 +303,7 @@
                                                 <DockPanel Grid.Column="2">
                                                     <ContentControl DockPanel.Dock="Right" Style="{StaticResource Chevron}"/>
                                                     <TextBlock x:Name="FieldType" Tag="{DynamicResource data_page.type_fallback_unknown}"
-                                                        TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource display.secondary}"
+                                                        TextAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource workspace.secondary}"
                                                         TextTrimming="CharacterEllipsis" Margin="{DynamicResource gap_sm_end}">
                                                         <TextBlock.Text>
                                                             <MultiBinding Converter="{StaticResource ColumnTypeLabel}">
@@ -315,7 +327,7 @@
                         </Grid>
                     </Expander>
                     <Border x:Name="Divider" Height="{DynamicResource border_width_px_never_scaled}"
-                        Background="{DynamicResource display.border}" Visibility="Collapsed"/>
+                        Background="{DynamicResource workspace.separator}" Visibility="Collapsed"/>
                     <StackPanel x:Name="KeyFeedback" Visibility="Collapsed" AutomationProperties.AutomationId="inspector.object.info.status">
                         <TextBlock Text="{DynamicResource inspector.section_primary_key}" Style="{StaticResource ReadStatus}"/>
                         <TextBlock x:Name="KeyStatus" Style="{StaticResource ReadStatus}"/>
@@ -378,7 +390,7 @@
                     </DockPanel>
                 </Button>
                 <Border DockPanel.Dock="Top" Height="{DynamicResource border_width_px_never_scaled}"
-                        Background="{DynamicResource display.border}"/>
+                        Background="{DynamicResource workspace.separator}"/>
                 <ScrollViewer x:Name="Detail" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     AutomationProperties.AutomationId="inspector.column" AutomationProperties.Name="{DynamicResource inspector.section_field_detail}"/>
             </DockPanel>

@@ -35,7 +35,7 @@ internal sealed class PropertiesPanel : Grid
         int index = RowDefinitions.Count;
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         var label = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Top };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        label.SetResourceReference(TextBlock.ForegroundProperty, "workspace.secondary");
         label.SetResourceReference(TextBlock.FontWeightProperty, "font_weight_ui_weight");
         label.SetResourceReference(TextBlock.TextProperty, key);
         SetRow(label, index);
@@ -49,8 +49,8 @@ internal sealed class PropertiesPanel : Grid
         fact.Background = System.Windows.Media.Brushes.Transparent;
         fact.BorderThickness = fact.Padding = default;
         AutomationProperties.SetLabeledBy(fact, label);
-        fact.SetResourceReference(Control.ForegroundProperty, "display.foreground");
-        fact.SetResourceReference(TextBox.CaretBrushProperty, "display.foreground");
+        fact.SetResourceReference(Control.ForegroundProperty, "workspace.body");
+        fact.SetResourceReference(TextBox.CaretBrushProperty, "workspace.body");
         fact.SetResourceReference(Control.FontSizeProperty, "font_ui");
         fact.SetResourceReference(Control.FontWeightProperty, "font_weight_ui_weight");
         SetRow(fact, index);

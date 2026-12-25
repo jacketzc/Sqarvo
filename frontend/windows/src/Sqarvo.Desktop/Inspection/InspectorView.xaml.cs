@@ -170,7 +170,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             renderedColumns = result;
             Fields.Visibility = Show(result != null);
             Rows.Visibility = Show(result is { Columns.IsEmpty: false });
-            if (result is not { Columns.IsEmpty: false }) Fields.ClearValue(PaddingProperty);
+            if (result is not { Columns.IsEmpty: false }) SetGroupInset(0);
             EmptyFields.Visibility = Show(result is { Columns.IsEmpty: true });
             Rows.ItemsSource = result?.Columns;
             if (result != null && field != null)
@@ -210,12 +210,19 @@ public sealed partial class InspectorView : UserControl, IDisposable
         Status.SetBinding(TextBlock.TextProperty, message);
     }
 
-    // The native scrollbar occupies part of the list, but not the expander header.
-    // Match the viewport without narrowing the header's hit target.
-    private void AlignFieldHeader(object sender, ScrollChangedEventArgs e)
+    // The field list has its own scrollbar. Keep every overview header on the same
+    // axis as the realized rows without narrowing the header buttons' hit targets.
+    private void AlignGroupHeaders(object sender, ScrollChangedEventArgs e)
     {
         if (Rows.HasItems && e.OriginalSource is ScrollViewer viewer && e.ViewportWidth > 0)
-            Fields.Padding = new Thickness(0, 0, Math.Max(0, viewer.ActualWidth - e.ViewportWidth), 0);
+            SetGroupInset(Math.Max(0, viewer.ActualWidth - e.ViewportWidth));
+    }
+
+    private void SetGroupInset(double inset)
+    {
+        if (Fields.Padding.Right == inset) return;
+        Basic.Padding = Fields.Padding = PrimaryKey.Padding = Indexes.Padding = TriggerGroup.Padding =
+            new Thickness(0, 0, inset, 0);
     }
 
     private void EnterColumn(object sender, RoutedEventArgs e)
@@ -298,18 +305,19 @@ public sealed partial class InspectorView : UserControl, IDisposable
             });
             icon.SetResourceReference(WidthProperty, "icon_box");
             icon.SetResourceReference(HeightProperty, "icon_box");
+            icon.SetResourceReference(ForegroundProperty, "workspace.title");
             icon.SetResourceReference(MarginProperty, "gap_sm_end");
             title.Children.Add(icon);
         }
         var name = Line(target.Name, "name");
         name.VerticalAlignment = VerticalAlignment.Center;
-        name.SetResourceReference(FontWeightProperty, "font_weight_cell_weight");
+        name.SetResourceReference(ForegroundProperty, "workspace.title");
         name.SetResourceReference(FontSizeProperty, "font_inspector_identity");
         title.Children.Add(name);
         root.Children.Add(title);
         Gap("gap_xxs");
         var subtitle = new DockPanel();
-        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "workspace.secondary");
         var type = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetAutomationId(type, "inspector.header.type");
         type.SetResourceReference(TextBlock.TextProperty, "object_tree.kind_" + kind);
@@ -352,7 +360,7 @@ public sealed partial class InspectorView : UserControl, IDisposable
             var connection = Line(connectionName, "connection");
             connection.ToolTip = fullPath;
             AutomationProperties.SetHelpText(connection, fullPath);
-            connection.SetResourceReference(TextBlock.ForegroundProperty, "display.secondary");
+            connection.SetResourceReference(TextBlock.ForegroundProperty, "workspace.secondary");
             root.Children.Add(connection);
         }
         Gap("gap_xs");

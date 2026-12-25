@@ -678,7 +678,8 @@ internal sealed class Host : CallInvoker
         void UnknownCounts() => Require(indexes.Tag == null && triggers.Tag == null &&
             !Visible(Part<TextBlock>("EmptyIndexes")) && !Visible(Part<TextBlock>("EmptyTriggers")),
             "partial child pages never imply totals or empty results");
-        var size = (Size)view.FindResource("layout_reference_window");
+        var size = new Size((double)view.FindResource("inspector_min"),
+            ((Size)view.FindResource("layout_reference_window")).Height);
         async Task Layout()
         {
             view.Measure(size);
@@ -698,6 +699,11 @@ internal sealed class Host : CallInvoker
             indexes.Tag is "2" && triggers.Tag is "0" && !pk.IsExpanded && !indexes.IsExpanded &&
             !triggers.IsExpanded && Visible(divider) && basic.IsExpanded && Visible(basic) &&
             Descendants<TextBox>(basic).Single().Text == "fixture note", "parcel_rules 11/1/2/0 and local comment");
+        var basicHeader = (ContentControl)basic.Template.FindName("HeaderSite", basic);
+        Require(AutomationProperties.GetItemStatus(basic) == "fixture note" &&
+            Descendants<TextBlock>((FrameworkElement)basicHeader.Content).Where(text => text.Text.Length > 0)
+                .Select(text => text.Text).SequenceEqual(new[] { display.Text("inspector.section_basic") }),
+            "narrow inspector keeps the comment in the fact and accessible status, outside the group count");
         Require(Visible(Icon()) && Icon().Content != null &&
             AutomationProperties.GetName(Icon()) == display.Text("inspector.section_primary_key") &&
             AutomationProperties.GetHelpText(First()) == display.Text("inspector.section_primary_key") &&
@@ -759,7 +765,8 @@ internal sealed class Host : CallInvoker
         {
             Click(previousRow);
             Require(rows.Items.Count == 0 && Part<ScrollViewer>("Detail").Content == null &&
-                ix.SelectedIndex == -1 && keys.SelectedIndex == -1 && !Visible(basic),
+                ix.SelectedIndex == -1 && keys.SelectedIndex == -1 && !Visible(basic) &&
+                string.IsNullOrEmpty(AutomationProperties.GetItemStatus(basic)),
                 "same name in another catalog cannot use a retained snapshot");
         }
         finally

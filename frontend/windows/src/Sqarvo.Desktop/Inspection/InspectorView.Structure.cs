@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -20,13 +21,17 @@ internal sealed class KeyVisibility : IMultiValueConverter
 
 public sealed partial class InspectorView
 {
+    private string? renderedComment;
+
     internal void UpdateComment()
     {
         string? comment = session.ShowingInfo && session.Target is { } target ? ResolveComment?.Invoke(target) : null;
         if (string.IsNullOrWhiteSpace(comment)) comment = null;
-        if (!Equals(comment, Basic.Tag))
+        if (comment != renderedComment)
         {
-            Basic.Tag = comment;
+            // Tag is the group count. Keep the comment available to UIA even when collapsed.
+            renderedComment = comment;
+            AutomationProperties.SetItemStatus(Basic, comment ?? "");
             Basic.Content = comment == null ? null : new PropertiesPanel().Add("inspector.fact_comment", comment);
             Basic.Visibility = Show(comment != null);
         }
