@@ -473,6 +473,25 @@ internal static class BrowserControls
         }
         FocusManager.SetFocusedElement(panel, filter);
         Check(FocusManager.GetFocusedElement(panel) == filter && Row(2).IsSelected, "focus leaves selection intact");
+        // Tab from outside never reaches the grid's PreviewKeyDown handler. Replay
+        // entry in the detached dispatcher without acquiring desktop focus.
+        var input = InputManager.Current;
+        var recent = typeof(InputManager).GetProperty(nameof(InputManager.MostRecentInputDevice))!;
+        var previousDevice = input.MostRecentInputDevice;
+        var entry = (DataGridCell)Cell(2, 1).Parent;
+        try
+        {
+            foreach (var device in new InputDevice[] { Keyboard.PrimaryDevice, Mouse.PrimaryDevice, Keyboard.PrimaryDevice })
+            {
+                recent.SetValue(input, device);
+                var arriving = new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, Environment.TickCount, filter, entry)
+                    { RoutedEvent = Keyboard.PreviewGotKeyboardFocusEvent };
+                entry.RaiseEvent(arriving);
+                Check(!arriving.Handled && keyboardInput(Row(2)) == (device is KeyboardDevice) && Row(2).IsSelected,
+                    "external entry and re-entry follow the initiating device without changing selection");
+            }
+        }
+        finally { recent.SetValue(input, previousDevice); }
         var theme = display.Preferences.Theme;
         display.SetTheme(theme == "dark" ? "light" : "dark");
         Layout();

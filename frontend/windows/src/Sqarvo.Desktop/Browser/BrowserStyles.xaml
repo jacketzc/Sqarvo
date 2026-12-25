@@ -9,8 +9,8 @@
         <Setter Property="FontFamily" Value="{DynamicResource display.fontFamily}"/>
         <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
         <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-        <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
-        <Setter Property="CaretBrush" Value="{DynamicResource display.foreground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
+        <Setter Property="CaretBrush" Value="{DynamicResource workspace.body}"/>
         <Setter Property="Background" Value="{DynamicResource display.neutral}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource display.border}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -32,7 +32,7 @@
                                 <TextBlock x:Name="Hint" Visibility="Collapsed" IsHitTestVisible="False"
                                            Text="{Binding Path=(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource display.secondary}"/>
+                                           Foreground="{DynamicResource workspace.secondary}"/>
                                 <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
                                               HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
                             </Grid>
@@ -120,7 +120,7 @@
         <Setter Property="FontFamily" Value="{DynamicResource display.fontFamily}"/>
         <Setter Property="FontSize" Value="{DynamicResource font_ui}"/>
         <Setter Property="FontWeight" Value="{DynamicResource font_weight_ui_weight}"/>
-        <Setter Property="Foreground" Value="{DynamicResource display.foreground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource workspace.body}"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Style.Triggers>
             <Trigger Property="browser:NavigationRow.IsCurrent" Value="True">
@@ -192,6 +192,10 @@
                         <ItemsPresenter x:Name="ItemsHost" Grid.Row="1"/>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <!-- Selected rows keep the paired selection foreground on the disclosure icon. -->
+                        <Trigger Property="browser:NavigationRow.IsCurrent" Value="False">
+                            <Setter TargetName="Expander" Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
+                        </Trigger>
                         <Trigger Property="HasItems" Value="False">
                             <Setter TargetName="Expander" Property="Visibility" Value="Hidden"/>
                         </Trigger>
@@ -205,10 +209,11 @@
                             </MultiTrigger.Conditions>
                             <Setter Property="Background" Value="{DynamicResource navigation.hover}"/>
                             <Setter Property="Foreground" Value="{DynamicResource navigation.onHover}"/>
+                            <Setter TargetName="Expander" Property="Foreground" Value="{DynamicResource navigation.onHover}"/>
                         </MultiTrigger>
                         <Trigger Property="Focusable" Value="False">
                             <Setter Property="FontSize" Value="{DynamicResource font_status}"/>
-                            <Setter Property="Foreground" Value="{DynamicResource display.secondary}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource workspace.secondary}"/>
                             <Setter TargetName="PART_Header" Property="VerticalAlignment" Value="Center"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
