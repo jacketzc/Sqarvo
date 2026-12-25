@@ -34,7 +34,10 @@ bool applied = display.TrySetTier("comfortable"); // compact、comfortable、lar
   `display.foreground`、`display.secondary`、`display.muted`、`display.disabled`、
   `display.border` 使用 Fluent / 系统画刷。`display.background` 和 `display.surface`
   分别映射到 `Surfaces.xaml` 的工作底和面板主题 token。系统高对比度下改用系统底色，
-  `display.highContrast` 为 Boolean。
+  `display.highContrast` 为 Boolean。Objects 行级焦点还通过 `display.alwaysShowFocus`
+  跟随系统键盘提示设置和高对比度。普通控件由 WPF 管理原生焦点提示。
+  `workspace.gridLine` 只用于 Objects 分隔，普通主题沿用 Linux 网格的弱分隔，
+  高对比度使用系统分隔画刷。
 - 工作区标题、正文和说明分别使用 `workspace.title`、`workspace.body`、`workspace.secondary`。
   说明色在实际底色上合成一次，文本和图标不再叠加透明度。
   活动标签和布局开关分别使用 `workspace.tabSelected`、`workspace.layoutSelected`。

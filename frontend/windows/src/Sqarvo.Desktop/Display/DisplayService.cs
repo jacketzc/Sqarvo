@@ -281,7 +281,18 @@ public sealed class DisplayService : IDisposable
         Put("workspace.body", body);
         Put("workspace.secondary", Surface("secondary", SystemColors.WindowTextBrush));
         Put("workspace.header", Surface("panel", SystemColors.ControlBrush));
-        Put("workspace.separator", Surface("separator", SystemColors.WindowTextBrush));
+        var separator = Surface("separator", SystemColors.WindowTextBrush);
+        Put("workspace.separator", separator);
+        // Linux theme.rs keeps the separator intact in high contrast and softens
+        // only the data grid. Never mutate the brush shared by panes and toolbars.
+        var gridLine = separator;
+        if (!HighContrast)
+        {
+            gridLine = separator.Clone();
+            gridLine.Opacity *= 0.65;
+            gridLine.Freeze();
+        }
+        Put("workspace.gridLine", gridLine);
         Put("workspace.hover", Surface("hover", SystemColors.ControlBrush));
         Put("workspace.pressed", Surface("pressed", SystemColors.HighlightBrush));
         Put("workspace.tabSelected", Surface("tabSelected", SystemColors.HighlightBrush));
@@ -321,6 +332,7 @@ public sealed class DisplayService : IDisposable
         foreach (var role in new[] { "sql.keyword", "sql.string", "sql.number", "sql.comment", "sql.function" })
             Put(role, HighContrast ? foreground : resources.MergedDictionaries[0][(dark ? "dark." : "light.") + role]);
         Put("display.highContrast", HighContrast);
+        Put("display.alwaysShowFocus", HighContrast || SystemParameters.KeyboardCues);
     }
 
     public void RefreshSystem()
@@ -335,7 +347,7 @@ public sealed class DisplayService : IDisposable
     private void OnParametersChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is null or "" or nameof(SystemParameters.HighContrast)
-            or nameof(SystemParameters.WorkArea)) QueueRefresh();
+            or nameof(SystemParameters.KeyboardCues) or nameof(SystemParameters.WorkArea)) QueueRefresh();
     }
 
     private void OnPreferenceChanged(object sender, UserPreferenceChangedEventArgs args) => QueueRefresh();
