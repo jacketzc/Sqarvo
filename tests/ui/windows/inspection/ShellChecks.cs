@@ -540,22 +540,30 @@ internal static class ShellChecks
             toolbar.Arrange(new Rect(toolbar.DesiredSize));
             toolbar.UpdateLayout();
         }
-        var activeCategory = Command("shell.toolbar.views");
-        ConstrainToolbar(Command("shell.toolbar.connect").DesiredSize.Width + create.DesiredSize.Width);
-        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        var toggle = (ToggleButton)toolbar.Template.FindName("MoreCategories", toolbar);
-        if (ToolBar.GetIsOverflowItem(create) || ToolBar.GetIsOverflowItem(Command("shell.toolbar.connect")) ||
-            ToolBar.GetIsOverflowItem(toolbar.Items.OfType<Separator>().Single()))
-            throw new InvalidOperationException("Primary toolbar group entered category overflow");
-        if (toggle.Visibility != Visibility.Visible ||
-            !ToolBar.GetIsOverflowItem(activeCategory) ||
-            AutomationProperties.GetItemStatus(toggle) != AutomationProperties.GetName(activeCategory))
-            throw new InvalidOperationException("Missing active overflow category");
-        ConstrainToolbar(double.PositiveInfinity);
-        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        if (ToolBar.GetIsOverflowItem(activeCategory) || !string.IsNullOrEmpty(AutomationProperties.GetItemStatus(toggle)))
-            throw new InvalidOperationException("Stale overflow category");
-        Console.WriteLine("PASS native toolbar overflow and active category recovery");
+        async Task CheckOverflow(Button activeCategory)
+        {
+            ConstrainToolbar(Command("shell.toolbar.connect").DesiredSize.Width + create.DesiredSize.Width);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var toggle = (ToggleButton)toolbar.Template.FindName("MoreCategories", toolbar);
+            if (ToolBar.GetIsOverflowItem(create) || ToolBar.GetIsOverflowItem(Command("shell.toolbar.connect")) ||
+                ToolBar.GetIsOverflowItem(toolbar.Items.OfType<Separator>().Single()))
+                throw new InvalidOperationException("Primary toolbar group entered category overflow");
+            if (toggle.Visibility != Visibility.Visible ||
+                !ToolBar.GetIsOverflowItem(activeCategory) ||
+                AutomationProperties.GetItemStatus(toggle) != AutomationProperties.GetName(activeCategory))
+                throw new InvalidOperationException("Missing active overflow category");
+            ConstrainToolbar(double.PositiveInfinity);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if (ToolBar.GetIsOverflowItem(activeCategory) || !string.IsNullOrEmpty(AutomationProperties.GetItemStatus(toggle)))
+                throw new InvalidOperationException("Stale overflow category");
+        }
+        await CheckOverflow(Command("shell.toolbar.views"));
+        await Category(MetadataKind.Trigger, _ => throw new InvalidOperationException("Unexpected scope change"));
+        await CheckOverflow(Command("shell.toolbar.triggers"));
+        await Category(MetadataKind.View, _ => throw new InvalidOperationException("Unexpected scope change"));
+        if (!tables.IsSelected || rows.Items.Count != 1 || !rows.Items[0].ToString()!.Contains("v_first"))
+            throw new InvalidOperationException("Returning from Triggers lost Views or navigation");
+        Console.WriteLine("PASS native toolbar overflow and active category recovery for Views and Triggers");
         ((Button)type.GetField("collapseAll", flags)!.GetValue(window)!).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (catalog.IsExpanded || !tables.IsSelected) throw new InvalidOperationException("Collapse navigation");
         CheckHint(false);
